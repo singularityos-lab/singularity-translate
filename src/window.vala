@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Apps.Translate {
@@ -60,7 +60,7 @@ namespace Singularity.Apps.Translate {
     public class LanguagePopover : Popover {
         public signal void chosen (string code);
         private ListBox list;
-        private Gtk.SearchEntry search;
+        private Sit.SearchEntry search;
         private string filter = "";
 
         public LanguagePopover (Gee.List<Language> languages, bool with_detect, string current) {
@@ -71,7 +71,7 @@ namespace Singularity.Apps.Translate {
             box.margin_bottom = 8;
             box.margin_start = 8;
             box.margin_end = 8;
-            search = new Gtk.SearchEntry ();
+            search = new Sit.SearchEntry ();
             search.placeholder_text = _("Search Languages");
             box.append (search);
             list = new ListBox ();
@@ -288,7 +288,7 @@ namespace Singularity.Apps.Translate {
             b.add_css_class ("flat");
             b.add_css_class ("circular");
             b.tooltip_text = tooltip;
-            b.update_property (Gtk.AccessibleProperty.LABEL, tooltip, -1);
+            b.update_property (Sit.AccessibleProperty.LABEL, tooltip, -1);
             return b;
         }
 
@@ -307,7 +307,7 @@ namespace Singularity.Apps.Translate {
             source_view.left_margin = 16;
             source_view.right_margin = 16;
             source_view.accepts_tab = false;
-            source_view.update_property (Gtk.AccessibleProperty.LABEL, _("Text to translate"), -1);
+            source_view.update_property (Sit.AccessibleProperty.LABEL, _("Text to translate"), -1);
             source_view.buffer.changed.connect (on_source_changed);
             ContextMenu.attach_editable (source_view, true);
             var keys = new EventControllerKey ();
@@ -375,7 +375,7 @@ namespace Singularity.Apps.Translate {
             target_view.bottom_margin = 8;
             target_view.left_margin = 16;
             target_view.right_margin = 16;
-            target_view.update_property (Gtk.AccessibleProperty.LABEL, _("Translation"), -1);
+            target_view.update_property (Sit.AccessibleProperty.LABEL, _("Translation"), -1);
             ContextMenu.attach_editable (target_view);
             target_placeholder = new Label (_("The translation appears here"));
             target_placeholder.add_css_class ("dim-label");
@@ -944,7 +944,7 @@ namespace Singularity.Apps.Translate {
 
         private void confirm_clear_history () {
             if (history.items.size == 0) return;
-            var dlg = new ConfirmDialog ((Gtk.Application) application, _("Clear History?"), "user-trash-symbolic",
+            var dlg = new ConfirmDialog ((Sit.Application) application, _("Clear History?"), "user-trash-symbolic",
                 _("All your recent translations are removed from this computer."), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.modal = true;
@@ -956,7 +956,7 @@ namespace Singularity.Apps.Translate {
 
         private void ask_api_key () {
             string instance = config.libre_instance;
-            var dlg = new ConfirmDialog ((Gtk.Application) application, _("LibreTranslate API Key"), "dev.sinty.translate",
+            var dlg = new ConfirmDialog ((Sit.Application) application, _("LibreTranslate API Key"), "dev.sinty.translate",
                 _("The key for %s is kept in the keyring. Leave it empty to remove it.").printf (Http.host_of (instance)),
                 _("Save"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
@@ -1000,7 +1000,7 @@ namespace Singularity.Apps.Translate {
             star_button.icon_name = saved ? "starred-symbolic" : "non-starred-symbolic";
             string tip = saved ? _("Remove from Phrasebook") : _("Add to Phrasebook");
             star_button.tooltip_text = tip + " (Ctrl+D)";
-            star_button.update_property (Gtk.AccessibleProperty.LABEL, tip, -1);
+            star_button.update_property (Sit.AccessibleProperty.LABEL, tip, -1);
         }
 
         private void toggle_star () {
@@ -1109,7 +1109,7 @@ namespace Singularity.Apps.Translate {
                 copy.add_css_class ("circular");
                 copy.valign = Align.CENTER;
                 copy.tooltip_text = _("Copy Translation");
-                copy.update_property (Gtk.AccessibleProperty.LABEL, _("Copy Translation"), -1);
+                copy.update_property (Sit.AccessibleProperty.LABEL, _("Copy Translation"), -1);
                 copy.clicked.connect (() => {
                     get_clipboard ().set_text (entry.translation);
                     show_toast (_("Translation copied"));
@@ -1120,7 +1120,7 @@ namespace Singularity.Apps.Translate {
                 remove.add_css_class ("circular");
                 remove.valign = Align.CENTER;
                 remove.tooltip_text = _("Remove");
-                remove.update_property (Gtk.AccessibleProperty.LABEL, _("Remove from Phrasebook"), -1);
+                remove.update_property (Sit.AccessibleProperty.LABEL, _("Remove from Phrasebook"), -1);
                 remove.clicked.connect (() => phrasebook.remove (entry));
                 row.add_suffix (remove);
                 row.activated.connect (() => {
@@ -1157,7 +1157,7 @@ namespace Singularity.Apps.Translate {
         }
 
         private void show_error_dialog (string title, string message) {
-            var dlg = new ConfirmDialog.message ((Gtk.Application) application, title, "dialog-error", message);
+            var dlg = new ConfirmDialog.message ((Sit.Application) application, title, "dialog-error", message);
             dlg.transient_for = this;
             dlg.modal = true;
             dlg.present ();
@@ -1185,7 +1185,7 @@ namespace Singularity.Apps.Translate {
         }
 
         public void open_document (File file) {
-            var dlg = new FileTranslationDialog ((Gtk.Application) application, config, backend, file, language_name (config.source == "auto" ? "auto" : config.source), language_name (config.target));
+            var dlg = new FileTranslationDialog ((Sit.Application) application, config, backend, file, language_name (config.source == "auto" ? "auto" : config.source), language_name (config.target));
             dlg.transient_for = this;
             dlg.present ();
             dlg.start ();

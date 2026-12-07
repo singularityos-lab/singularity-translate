@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 
 namespace SingularityTranslateWidget {
@@ -21,7 +21,7 @@ namespace SingularityTranslateWidget {
         }
         private WidgetSize[] _sizes;
 
-        public Gtk.Widget create_instance (string instance_id, WidgetSize size, Variant? config) {
+        public Sit.Widget create_instance (string instance_id, WidgetSize size, Variant? config) {
             string target = config != null && config.is_of_type (VariantType.STRING) ? config.get_string () : "";
             return new QuickInstance (target);
         }

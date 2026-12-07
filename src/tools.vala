@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Apps.Translate {
@@ -25,7 +25,7 @@ namespace Singularity.Apps.Translate {
         private Button save_button;
         private bool running;
 
-        public FileTranslationDialog (Gtk.Application app, Config config, Backend backend, File file, string source_name, string target_name) {
+        public FileTranslationDialog (Sit.Application app, Config config, Backend backend, File file, string source_name, string target_name) {
             base (app, false);
             this.config = config;
             this.backend = backend;
@@ -83,7 +83,7 @@ namespace Singularity.Apps.Translate {
             preview.left_margin = 10;
             preview.right_margin = 10;
             preview.add_css_class ("translate-file-preview");
-            preview.update_property (Gtk.AccessibleProperty.LABEL, _("Translated file"), -1);
+            preview.update_property (Sit.AccessibleProperty.LABEL, _("Translated file"), -1);
             preview_scroll = new ScrolledWindow ();
             preview_scroll.hscrollbar_policy = PolicyType.NEVER;
             preview_scroll.min_content_height = 240;
