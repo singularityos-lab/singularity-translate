@@ -863,7 +863,7 @@ namespace Singularity.Apps.Translate {
                     FileUtils.set_data (path, bytes.get_data ());
                     player = MediaFile.for_filename (path);
                     player.notify["error"].connect (() => {
-                        if (player != null && player.error != null) show_toast (_("The speech could not be played"));
+                        if (player != null && player.error != null) show_toast (_("Couldn't play the speech"));
                     });
                     player.play ();
                 } catch (Error e) {
@@ -881,7 +881,7 @@ namespace Singularity.Apps.Translate {
             while ((child = history_bar.box.get_first_child ()) != null) history_bar.box.remove (child);
             history_bar.box.append (new SidebarSectionLabel (_("History")));
             if (history.items.size == 0) {
-                var empty = new Label (config.keep_history ? _("Your translations will be listed here") : _("History is turned off in Settings"));
+                var empty = new Label (config.keep_history ? _("No translations") : _("History is turned off in Settings"));
                 empty.add_css_class ("dim-label");
                 empty.add_css_class ("caption");
                 empty.wrap = true;
@@ -945,7 +945,7 @@ namespace Singularity.Apps.Translate {
         private void confirm_clear_history () {
             if (history.items.size == 0) return;
             var dlg = new ConfirmDialog ((Gtk.Application) application, _("Clear History?"), "user-trash-symbolic",
-                _("All your recent translations are removed from this computer."), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
+                _("Clears recent translations."), _("Clear"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dlg.transient_for = this;
             dlg.modal = true;
             dlg.response.connect ((r) => {
@@ -957,7 +957,7 @@ namespace Singularity.Apps.Translate {
         private void ask_api_key () {
             string instance = config.libre_instance;
             var dlg = new ConfirmDialog ((Gtk.Application) application, _("LibreTranslate API Key"), "dev.sinty.translate",
-                _("The key for %s is kept in the keyring. Leave it empty to remove it.").printf (Http.host_of (instance)),
+                _("Stored in the keyring. Leave empty to remove the %s key.").printf (Http.host_of (instance)),
                 _("Save"), ConfirmDialog.ActionStyle.SUGGESTED);
             dlg.transient_for = this;
             dlg.modal = true;
@@ -975,7 +975,7 @@ namespace Singularity.Apps.Translate {
                 string new_key = key.text.strip ();
                 if (new_key == original) return;
                 Keys.store.begin (instance, new_key, (o, res) => {
-                    if (!Keys.store.end (res)) show_toast (_("The API key could not be saved in the keyring"));
+                    if (!Keys.store.end (res)) show_toast (_("Can't save the API key to the keyring"));
                     apply_backend ();
                     translate_now ();
                 });
@@ -1068,7 +1068,7 @@ namespace Singularity.Apps.Translate {
             none.is_section = true;
             none.app_icon_name = "user-bookmarks";
             none.title = _("No Saved Phrases");
-            none.subtitle = _("Star a translation with Ctrl+D to keep it in your phrasebook.");
+            none.subtitle = _("Empty phrasebook. Ctrl+D stars a translation.");
             none.add_action ("dev.sinty.translate", _("Translate Something"), _("Type or paste the text to translate"), () => toggle_phrasebook ());
             none.add_action ("text-x-generic", _("Translate a File"), _("A text or Markdown file in one go"), () => translate_file ());
             phrase_stack = new Stack ();

@@ -63,7 +63,7 @@ namespace Singularity.Apps.Translate {
         public static Error network_error (Error e, string service) {
             if (e is IOError.CANCELLED) return e;
             if (!NetworkMonitor.get_default ().network_available) {
-                return new TranslateError.OFFLINE (_("You are offline. Check your connection and try again."));
+                return new TranslateError.OFFLINE (_("Offline."));
             }
             if (e is IOError.TIMED_OUT) {
                 return new TranslateError.UNREACHABLE (_("%s did not answer in time.").printf (service));
@@ -83,7 +83,7 @@ namespace Singularity.Apps.Translate {
                 return new TranslateError.TOO_LONG (_("The text is too long for %s.").printf (service));
             }
             if (status >= 500 || status == 404) {
-                return new TranslateError.UNREACHABLE (detail != "" ? detail : _("%s is not working right now (error %u).").printf (service, status));
+                return new TranslateError.UNREACHABLE (detail != "" ? detail : _("%s error %u.").printf (service, status));
             }
             return new TranslateError.FAILED (detail != "" ? detail : _("%s answered with error %u.").printf (service, status));
         }
@@ -169,9 +169,9 @@ namespace Singularity.Apps.Translate {
             var root = Http.parse_json (text);
             if (root.get_node_type () == Json.NodeType.OBJECT) {
                 string? err = parse_error (text);
-                throw new TranslateError.FAILED (err ?? _("The language list could not be read."));
+                throw new TranslateError.FAILED (err ?? _("Couldn't read the language list."));
             }
-            if (root.get_node_type () != Json.NodeType.ARRAY) throw new TranslateError.FAILED (_("The language list could not be read."));
+            if (root.get_node_type () != Json.NodeType.ARRAY) throw new TranslateError.FAILED (_("Couldn't read the language list."));
             foreach (var node in root.get_array ().get_elements ()) {
                 if (node.get_node_type () != Json.NodeType.OBJECT) continue;
                 var o = node.get_object ();
@@ -197,12 +197,12 @@ namespace Singularity.Apps.Translate {
 
         public static Translation parse_translation (string text) throws Error {
             var root = Http.parse_json (text);
-            if (root.get_node_type () != Json.NodeType.OBJECT) throw new TranslateError.FAILED (_("The translation could not be read."));
+            if (root.get_node_type () != Json.NodeType.OBJECT) throw new TranslateError.FAILED (_("Couldn't read the translation."));
             var o = root.get_object ();
             string? err = Http.string_member (o, "error");
             if (err != null) throw new TranslateError.FAILED (err);
             string? translated = Http.string_member (o, "translatedText");
-            if (translated == null) throw new TranslateError.FAILED (_("The translation could not be read."));
+            if (translated == null) throw new TranslateError.FAILED (_("Couldn't read the translation."));
             var t = new Translation ();
             t.text = translated;
             if (o.has_member ("detectedLanguage") && o.get_member ("detectedLanguage").get_node_type () == Json.NodeType.OBJECT) {
@@ -317,7 +317,7 @@ namespace Singularity.Apps.Translate {
 
         private static Json.Object object_root (string text) throws Error {
             var root = Http.parse_json (text);
-            if (root.get_node_type () != Json.NodeType.OBJECT) throw new TranslateError.FAILED (_("The answer could not be read."));
+            if (root.get_node_type () != Json.NodeType.OBJECT) throw new TranslateError.FAILED (_("Couldn't read the answer."));
             var o = root.get_object ();
             string? err = Http.string_member (o, "error");
             if (err != null) throw new TranslateError.FAILED (err);
@@ -328,7 +328,7 @@ namespace Singularity.Apps.Translate {
             var o = object_root (text);
             var list = new Gee.ArrayList<Language> ();
             if (!o.has_member ("languages") || o.get_member ("languages").get_node_type () != Json.NodeType.ARRAY) {
-                throw new TranslateError.FAILED (_("The language list could not be read."));
+                throw new TranslateError.FAILED (_("Couldn't read the language list."));
             }
             foreach (var node in o.get_array_member ("languages").get_elements ()) {
                 if (node.get_node_type () != Json.NodeType.OBJECT) continue;
@@ -343,7 +343,7 @@ namespace Singularity.Apps.Translate {
         public static Translation parse_translation (string text) throws Error {
             var o = object_root (text);
             string? translated = Http.string_member (o, "translation");
-            if (translated == null) throw new TranslateError.FAILED (_("The translation could not be read."));
+            if (translated == null) throw new TranslateError.FAILED (_("Couldn't read the translation."));
             var t = new Translation ();
             t.text = translated;
             if (o.has_member ("info") && o.get_member ("info").get_node_type () == Json.NodeType.OBJECT) {
@@ -355,13 +355,13 @@ namespace Singularity.Apps.Translate {
         public static Bytes parse_audio (string text) throws Error {
             var o = object_root (text);
             if (!o.has_member ("audio") || o.get_member ("audio").get_node_type () != Json.NodeType.ARRAY) {
-                throw new TranslateError.FAILED (_("The speech could not be read."));
+                throw new TranslateError.FAILED (_("Couldn't read the speech."));
             }
             var arr = o.get_array_member ("audio");
             var data = new uint8[arr.get_length ()];
             for (uint i = 0; i < arr.get_length (); i++) {
                 int64 v = arr.get_int_element (i);
-                if (v < 0 || v > 255) throw new TranslateError.FAILED (_("The speech could not be read."));
+                if (v < 0 || v > 255) throw new TranslateError.FAILED (_("Couldn't read the speech."));
                 data[i] = (uint8) v;
             }
             if (data.length == 0) throw new TranslateError.FAILED (_("There is no speech for this text."));
@@ -444,7 +444,7 @@ namespace Singularity.Apps.Translate {
 
         public static Translation parse_translation (string text) throws Error {
             var root = Http.parse_json (text);
-            if (root.get_node_type () != Json.NodeType.OBJECT) throw new TranslateError.FAILED (_("The translation could not be read."));
+            if (root.get_node_type () != Json.NodeType.OBJECT) throw new TranslateError.FAILED (_("Couldn't read the translation."));
             var o = root.get_object ();
             string status = Http.string_member (o, "responseStatus") ?? "200";
             string details = Http.string_member (o, "responseDetails") ?? "";
@@ -454,17 +454,17 @@ namespace Singularity.Apps.Translate {
                 quota = q.get_node_type () == Json.NodeType.VALUE && q.get_value_type () == typeof (bool) && q.get_boolean ();
             }
             if (quota || status == "429" || details.has_prefix ("MYMEMORY WARNING")) {
-                throw new TranslateError.RATE_LIMITED (_("MyMemory reached its daily limit for this computer. Try again tomorrow or choose another service."));
+                throw new TranslateError.RATE_LIMITED (_("MyMemory daily limit reached. Try tomorrow or choose another service."));
             }
             if (status != "200") {
                 throw new TranslateError.FAILED (details != "" ? details : _("MyMemory answered with error %s.").printf (status));
             }
             if (!o.has_member ("responseData") || o.get_member ("responseData").get_node_type () != Json.NodeType.OBJECT) {
-                throw new TranslateError.FAILED (_("The translation could not be read."));
+                throw new TranslateError.FAILED (_("Couldn't read the translation."));
             }
             var data = o.get_object_member ("responseData");
             string? translated = Http.string_member (data, "translatedText");
-            if (translated == null) throw new TranslateError.FAILED (_("The translation could not be read."));
+            if (translated == null) throw new TranslateError.FAILED (_("Couldn't read the translation."));
             var t = new Translation ();
             t.text = decode_entities (translated);
             string? detected = Http.string_member (data, "detectedLanguage");
@@ -478,7 +478,7 @@ namespace Singularity.Apps.Translate {
 
         public override async Translation translate (string text, string source, string target, Cancellable? cancel) throws Error {
             var msg = new Soup.Message ("GET", translate_url (text, source, target));
-            if (msg == null) throw new TranslateError.FAILED (_("The text could not be sent."));
+            if (msg == null) throw new TranslateError.FAILED (_("Couldn't send the text."));
             uint status;
             string answer = yield Http.request (msg, title, cancel, out status);
             if (status < 200 || status >= 300) throw Http.status_error (status, null, title);

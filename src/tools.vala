@@ -157,14 +157,14 @@ namespace Singularity.Apps.Translate {
 
         private async void load () {
             if (source_code == target_code) {
-                fail (_("The text is already in %s. Choose another language to translate to.").printf (Languages.name_for (Languages.builtin (), target_code)));
+                fail (_("The text is already in %s.").printf (Languages.name_for (Languages.builtin (), target_code)));
                 return;
             }
             uint8[] data;
             try {
                 var info = yield file.query_info_async (FileAttribute.STANDARD_SIZE, FileQueryInfoFlags.NONE);
                 if (info.get_size () > MAX_BYTES) {
-                    fail (_("The file is too large. Files up to %s can be translated.").printf (format_size (MAX_BYTES)));
+                    fail (_("File too large. The limit is %s.").printf (format_size (MAX_BYTES)));
                     return;
                 }
                 yield file.load_contents_async (null, out data, null);
@@ -212,7 +212,7 @@ namespace Singularity.Apps.Translate {
             result = job.assemble ();
             progress.fraction = 1;
             if (source_code == "auto" && job.detected != "") pair.label = _("%s to %s").printf (Languages.name_for (Languages.builtin (), job.detected), target_name);
-            status.label = ngettext ("Translated in %d part. Review it, then save it.", "Translated in %d parts. Review it, then save it.", job.total).printf (job.total);
+            status.label = ngettext ("Translated in %d part. Review it, then save it.", "Translated in %d parts.", job.total).printf (job.total);
             preview.buffer.text = result;
             preview_scroll.visible = true;
             save_button.visible = true;
@@ -425,7 +425,7 @@ namespace Singularity.Apps.Translate {
                     source_label.label = "";
                     source_label.visible = false;
                     open_button.visible = false;
-                    show_problem (_("The clipboard has no text. Copy some text, then try again."));
+                    show_problem (_("No text in the clipboard."));
                     return;
                 }
                 translate_text.begin (value.strip ());
