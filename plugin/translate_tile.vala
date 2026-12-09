@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 
 [ModuleInit]
@@ -53,7 +53,7 @@ public class TranslateTilePlugin : Object, Singularity.Plugin {
         translation = "";
     }
 
-    public Gtk.Widget? get_settings_widget () {
+    public Sit.Widget? get_settings_widget () {
         return null;
     }
 
