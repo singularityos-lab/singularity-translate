@@ -117,7 +117,7 @@ namespace Singularity.Apps.Translate {
 
             var keys = new EventControllerKey ();
             keys.key_pressed.connect ((val, code, state) => {
-                if (val == Gdk.Key.s && (state & Gdk.ModifierType.CONTROL_MASK) != 0 && save_button.visible) {
+                if (val == Sit.Key.s && (state & Sit.ModifierType.CONTROL_MASK) != 0 && save_button.visible) {
                     save_as ();
                     return true;
                 }
@@ -353,7 +353,7 @@ namespace Singularity.Apps.Translate {
 
             var keys = new EventControllerKey ();
             keys.key_pressed.connect ((val, code, state) => {
-                if (val == Gdk.Key.c && (state & Gdk.ModifierType.CONTROL_MASK) != 0 && copy_button.sensitive && !result_label.get_selection_bounds (null, null)) {
+                if (val == Sit.Key.c && (state & Sit.ModifierType.CONTROL_MASK) != 0 && copy_button.sensitive && !result_label.get_selection_bounds (null, null)) {
                     copy ();
                     return true;
                 }

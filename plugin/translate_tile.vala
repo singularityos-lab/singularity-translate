@@ -59,7 +59,7 @@ public class TranslateTilePlugin : Object, Singularity.Plugin {
 
     private async void run () {
         if (busy) return;
-        var display = Gdk.Display.get_default ();
+        var display = Sit.Display.get_default ();
         if (display == null) return;
         string? copied = null;
         try {
@@ -115,7 +115,7 @@ public class TranslateTilePlugin : Object, Singularity.Plugin {
         parameters.get ("(us)", out id, out key);
         if (id != notice_id || translation == "") return;
         if (key == "copy") {
-            var display = Gdk.Display.get_default ();
+            var display = Sit.Display.get_default ();
             if (display != null) display.get_clipboard ().set_text (translation);
         } else if (key == "open") {
             var args = new Variant ("(ssss)", text, translation, detected != "" ? detected : "auto", "");

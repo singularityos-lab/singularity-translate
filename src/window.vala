@@ -46,12 +46,12 @@ namespace Singularity.Apps.Translate {
             if (width >= breakpoint) {
                 int w = (width - spacing) / 2;
                 first.allocate (w, height, -1, null);
-                var t = new Gsk.Transform ().translate (Graphene.Point () { x = w + spacing, y = 0 });
+                var t = new Sit.Transform ().translate (Graphene.Point () { x = w + spacing, y = 0 });
                 second.allocate (width - w - spacing, height, -1, t);
             } else {
                 int h = (height - spacing) / 2;
                 first.allocate (width, h, -1, null);
-                var t = new Gsk.Transform ().translate (Graphene.Point () { x = 0, y = h + spacing });
+                var t = new Sit.Transform ().translate (Graphene.Point () { x = 0, y = h + spacing });
                 second.allocate (width, height - h - spacing, -1, t);
             }
         }
@@ -312,7 +312,7 @@ namespace Singularity.Apps.Translate {
             ContextMenu.attach_editable (source_view, true);
             var keys = new EventControllerKey ();
             keys.key_pressed.connect ((val, code, state) => {
-                if ((val == Gdk.Key.Return || val == Gdk.Key.KP_Enter) && (state & Gdk.ModifierType.CONTROL_MASK) != 0) {
+                if ((val == Sit.Key.Return || val == Sit.Key.KP_Enter) && (state & Sit.ModifierType.CONTROL_MASK) != 0) {
                     translate_now ();
                     return true;
                 }
@@ -857,9 +857,9 @@ namespace Singularity.Apps.Translate {
                 try {
                     var bytes = b.speak.end (res);
                     if (player != null) player.playing = false;
-                    string dir = Path.build_filename (Environment.get_user_cache_dir (), "singularity-translate");
+                    string dir = GLib.Path.build_filename (Environment.get_user_cache_dir (), "singularity-translate");
                     DirUtils.create_with_parents (dir, 0700);
-                    string path = Path.build_filename (dir, "speech-%u.mp3".printf (++speech_serial % 2));
+                    string path = GLib.Path.build_filename (dir, "speech-%u.mp3".printf (++speech_serial % 2));
                     FileUtils.set_data (path, bytes.get_data ());
                     player = MediaFile.for_filename (path);
                     player.notify["error"].connect (() => {
@@ -899,7 +899,7 @@ namespace Singularity.Apps.Translate {
                 var entry = e;
                 row.clicked.connect (() => restore (entry));
                 var right = new GestureClick ();
-                right.button = Gdk.BUTTON_SECONDARY;
+                right.button = Sit.BUTTON_SECONDARY;
                 right.pressed.connect ((n, x, y) => history_menu (row, entry, x, y));
                 row.add_controller (right);
                 history_bar.box.append (row);
