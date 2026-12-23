@@ -12,9 +12,10 @@ import texts
 fn tr(message String) String { translate.Tr(message) }
 
 fn savedTarget(config Option<sinty.Variant>) String {
-    const value = config else { return "" }
-    if !value.Is("s") return ""
-    value.Text()
+    match config {
+        Some(value): if value.Is("s") { value.Text() } else { "" }
+        None: ""
+    }
 }
 
 /// Creates the provider of the quick translation widget.
@@ -65,7 +66,7 @@ fn chooseTarget(instance String, value String) void {
 
 fn takeTarget(instance String) String {
     const taken = chosenTargets.Edit(fn(&all col.Map<chosenTarget>) Option<chosenTarget> capture(instance) { all.Remove(instance) }) else { return "" }
-    taken.value
+    text.Copy(taken.value)
 }
 
 fn showDialog(instance String, target String, names col.Vec<translate.Language>) void {
@@ -90,8 +91,8 @@ fn showDialog(instance String, target String, names col.Vec<translate.Language>)
     const row = sinty.NewDetailedSelectionRow(tr("Translate To"), options, target)
     const picked = text.Copy(instance)
     row.OnSelected(fn(item String) void capture($picked) { chooseTarget(picked, item) })
-    group.AddRow(row)
-    box.Append(group)
+    group.AddRow(row.AsWidget())
+    box.Append(group.Root)
 
     const buttons = sit.NewBox(.Horizontal, 8)
     buttons.SetHalign(.End)

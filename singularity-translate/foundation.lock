@@ -9,7 +9,7 @@ package gvdb 0.1.0 sha256:3ead2e71848fea0c353acf650ba47bbcc084c1e0f31e223a825b34
 package keyfile 0.1.0 sha256:adebcc0ca465c69ffb0e6fcbbbf395b716f3866085805a340e6582ceefa28a26 registry foundation
 package linux 0.2.20 sha256:887a0da74bf6ea129168806b16dbd9c2d13f0626cb306fba11c3186c1b7be5ba registry foundation
 package reals 0.1.5 sha256:d3367b4b3f477dd2f021b2acf5dca46ae6a6b8dfa79ae07d300cbed926de5551 registry foundation
-package singularity.translate 0.2.0 sha256:a6f3c0f7dc9d50cd39e667092be45cf2275fe85ab0bf3ec1145c5b980d851df6 path ../translate
+package singularity.translate 0.2.0 sha256:b5259061d3705ef21e35bab4d3e788e47c9516f2f290a52f23fa7204bbee8670 path ../translate
 package sinty 0.1.62 sha256:17ed153dceca0f156cab3fb0b5d80c81dcfbda842d21707d0fb82d1a32dd4f8b path ../../libsinty-own/repo/sinty
 package sinty.cells 0.1.0 sha256:66a8231deb4957e4b4be34a1b29a237bdbbf6d99f57ce15e739facc16809ce43 path ../../libsinty-own/repo/cells
 package sinty.collections 0.1.2 sha256:88bdbf198127a2d81d8f094c2f9847a64dd219dced83d58aefc0b7ada103f95e registry foundation
