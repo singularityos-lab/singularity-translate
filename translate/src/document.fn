@@ -736,7 +736,7 @@ struct DocumentJob {
     }
 
     /// Translates what is not translated yet with a function.
-    fn RunWith(self, $asks sinty.Callback<askedText>, $done fn($Result<void, TranslateProblem>) void) void {
+    fn RunWith(self, $translate fn(String, $fn($Result<Translation, TranslateProblem>) void) void, $done fn($Result<void, TranslateProblem>) void) void {
         self.change(fn(&state jobState) void {
             state.done = 0
             state.cancelled = false

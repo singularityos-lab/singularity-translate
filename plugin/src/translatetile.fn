@@ -30,12 +30,14 @@ var state tileState = tileState { tile = .None actions = 0 closed = 0 notice = 0
 fn tr(message String) String { translate.Tr(message) }
 
 fn currentTile() Option<shellplugins.QuickTile> {
-    state.With(fn(held tileState) Option<shellplugins.QuickTile> {
-        match held.tile {
-            Some(tile): .Some(tile.Clone())
-            None: .None
-        }
-    })
+    state.With(fn(held tileState) Option<shellplugins.QuickTile> { copyTile(held.tile) })
+}
+
+fn copyTile(value Option<shellplugins.QuickTile>) Option<shellplugins.QuickTile> {
+    match value {
+        Some(tile): .Some(tile.Clone())
+        None: .None
+    }
 }
 
 fn isBusy() bool { state.With(fn(held tileState) bool { held.busy }) }
@@ -71,9 +73,8 @@ fn Activate(context shellplugins.PluginContext) void {
         }
         Err(message): warn(message)
     }
-    const kept = tile.Clone()
-    state.Edit(fn(&held tileState) void capture($kept, actions, closed) {
-        held.tile = .Some($kept)
+    state.Edit(fn(&held tileState) void capture(tile, actions, closed) {
+        held.tile = .Some(tile.Clone())
         held.actions = actions
         held.closed = closed
     })

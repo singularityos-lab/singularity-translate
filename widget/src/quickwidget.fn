@@ -139,8 +139,8 @@ struct quickCard {
 @threadlocal
 var cards col.Map<quickCard> = col.NewMap<quickCard>()
 
-fn changeCard(key String, $act fn(&quickCard) void) void {
-    cards.Edit(fn(&all col.Map<quickCard>) void capture(key, $act) { discard all.Edit(key, $act) })
+fn changeCard(key String, act fn(&quickCard) void) void {
+    cards.Edit(fn(&all col.Map<quickCard>) void capture(key, act) { discard all.Edit(key, act) })
 }
 
 fn cardTarget(key String) String {
@@ -260,21 +260,27 @@ fn newQuickInstance(target String) sit.WidgetRef {
 
 fn loadNames(shown quickView) void {
     translate.ServiceLanguageNames(fn($result Result<col.Vec<translate.Language>, String>) void capture(shown) {
-        if !shown.box.IsAlive() return
+        if !shown.box.IsAlive() {
+            discard result
+            return
+        }
         const names = result else message {
             shown.detail.SetLabel(message)
             showPair(shown)
             return
         }
-        changeCard(shown.key(), fn(&card quickCard) void capture($names) { card.names = names })
+        changeCard(shown.key(), fn(&card quickCard) void capture(names) { card.names = col.CloneVec(names) })
         if cardTarget(shown.key()) != "" {
             showPair(shown)
             return
         }
         translate.ServiceDefaultTarget(fn($result Result<String, String>) void capture(shown) {
-            if !shown.box.IsAlive() return
+            if !shown.box.IsAlive() {
+                discard result
+                return
+            }
             match result {
-                Ok(code): changeCard(shown.key(), fn(&card quickCard) void capture($code) { card.target = code })
+                Ok(code): changeCard(shown.key(), fn(&card quickCard) void capture(code) { card.target = text.Copy(code) })
                 Err(message): shown.detail.SetLabel(message)
             }
             showPair(shown)
@@ -298,7 +304,10 @@ fn runCard(shown quickView) void {
     shown.copy.SetSensitive(false)
     shown.detail.SetLabel(tr("Translating…"))
     translate.TranslateWithService(words, "auto", cardTarget(key), fn($result Result<translate.Translation, String>) void capture(shown, generation) {
-        if !shown.box.IsAlive() || cardGeneration(shown.key()) != generation return
+        if !shown.box.IsAlive() || cardGeneration(shown.key()) != generation {
+            discard result
+            return
+        }
         shown.spinner.SetSpinning(false)
         shown.spinner.SetVisible(false)
         const found = result else message {
