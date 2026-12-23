@@ -1,0 +1,296 @@
+package main
+
+import singularity.translate as translate
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import sit.gio as gio
+import std.text
+import texts
+
+/// Why an intent cannot be answered.
+struct intentProblem {
+    kind sinty.IntentFailure
+    message String
+}
+
+fn invalid(message String) intentProblem { intentProblem { kind = .InvalidArgument message = text.Copy(message) } }
+
+fn failed(message String) intentProblem { intentProblem { kind = .Failed message = text.Copy(message) } }
+
+/// The arguments of an intent, read once.
+struct wishes {
+    words col.Map<String>
+
+    fn raw(self, key String) String {
+        var found = ""
+        discard self.words.Visit(key, fn(value String) void capture(&found) { found = text.Copy(value) })
+        found
+    }
+
+    fn word(self, key String) String { texts.Trim(self.raw(key)) }
+
+    /// Reads a language by code or by name.
+    fn language(self, key String) Result<String, intentProblem> {
+        const wanted = self.word(key)
+        if wanted == "" || wanted == "auto" return .Ok(wanted)
+        const plain = gio.Utf8Casefold(wanted)
+        const known = translate.BuiltinLanguages()
+        var index = 0
+        while index < known.Len() {
+            const language = col.At(known, index)
+            if text.Equal(gio.Utf8Casefold(language.Code), plain) || text.Equal(gio.Utf8Casefold(language.Name), plain) return .Ok(text.Copy(language.Code))
+            index += 1
+        }
+        .Err(invalid("unknown language " + wanted + "; see translate_languages"))
+    }
+}
+
+fn readWishes(call sinty.AgentCall) wishes {
+    var arguments = sinty.AgentArguments(call)
+    var read = wishes { words = col.NewMap<String>() }
+    for key in ["text", "translation", "from", "to", "query"] { read.words.Set(key, json.TakeText(&arguments, key, "")) }
+    read
+}
+
+fn putText(&out json.Writer, name String, value String) void {
+    out.SetMemberName(name)
+    out.AddStringValue(value)
+}
+
+fn writeEntry(&out json.Writer, entry translate.HistoryEntry) void {
+    out.BeginObject()
+    putText(&out, "from", entry.Source)
+    putText(&out, "to", entry.Target)
+    putText(&out, "text", entry.Text)
+    putText(&out, "translation", entry.Translation)
+    if entry.Time > 0 { putText(&out, "time", localTime(entry.Time)) }
+    out.EndObject()
+}
+
+fn localTime(seconds i64) String {
+    const moment = gio.NewDateTimeFromUnixLocal(seconds) else { return "" }
+    const written = moment.FormatIso8601() else { return "" }
+    written
+}
+
+/// A long text translated piece by piece.
+struct pieceWork implements col.Cloner<pieceWork> {
+    body String
+    from String
+    to String
+    backend translate.Backend
+    pieces texts.List
+    result String
+    detected String
+    provider String
+
+    fn Clone(self) pieceWork {
+        pieceWork {
+            body = text.Copy(self.body) from = text.Copy(self.from) to = text.Copy(self.to) backend = self.backend.Clone()
+            pieces = self.pieces.Copy() result = text.Copy(self.result) detected = text.Copy(self.detected) provider = text.Copy(self.provider)
+        }
+    }
+
+    fn joined(self, found translate.Translation, provider String) pieceWork {
+        var next = self.Clone()
+        next.result += found.Text
+        next.provider = text.Copy(provider)
+        if next.detected == "" { next.detected = text.Copy(found.Detected) }
+        next
+    }
+}
+
+fn translatePiece(work pieceWork, index i32, $done fn($Result<String, intentProblem>) void) void {
+    if index >= work.pieces.Len() {
+        done(.Ok(finishPieces(work)))
+        return
+    }
+    const piece = work.pieces.At(index)
+    if texts.Trim(piece) == "" {
+        var next = work.Clone()
+        next.result += piece
+        translatePiece(next, index + 1, $done)
+        return
+    }
+    const kept = work.Clone()
+    const asked = text.Copy(piece)
+    work.backend.Translate(piece, work.from, work.to, fn($result Result<translate.Translation, translate.TranslateProblem>) void
+        capture($done, $kept, $asked, index) {
+        const found = result else problem {
+            if !translate.MayFallBack(config().Fallback(), kept.backend, problem, asked) {
+                done(.Err(failed(problem.Message)))
+                return
+            }
+            const again = kept.Clone()
+            translate.NewBackend("mymemory").Translate(asked, kept.from, kept.to,
+                fn($result Result<translate.Translation, translate.TranslateProblem>) void capture($done, $again, index) {
+                    match result {
+                        Ok(found): translatePiece(again.joined(found, "MyMemory"), index + 1, $done)
+                        Err(problem): done(.Err(failed(problem.Message)))
+                    }
+                })
+            return
+        }
+        translatePiece(kept.joined(found, kept.backend.ServiceName()), index + 1, $done)
+    })
+}
+
+fn finishPieces(work pieceWork) String {
+    const from = if work.detected != "" { text.Copy(work.detected) } else { text.Copy(work.from) }
+    if config().KeepHistory() && translate.Characters(work.body) <= 2000 {
+        history().Add(translate.NewHistoryEntry(from, work.to, work.body, work.result, nowSeconds()))
+    }
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    putText(&out, "translation", work.result)
+    putText(&out, "from", from)
+    putText(&out, "to", work.to)
+    putText(&out, "service", work.provider)
+    out.SetMemberName("pieces")
+    out.AddIntValue(i64.From(work.pieces.Len()))
+    out.EndObject()
+    out.Text()
+}
+
+fn answerText(wanted wishes, $done fn($Result<String, intentProblem>) void) void {
+    const body = wanted.raw("text")
+    if texts.Trim(body) == "" {
+        done(.Err(invalid("give the text to translate")))
+        return
+    }
+    const from = wanted.language("from") else problem {
+        done(.Err($problem))
+        return
+    }
+    const to = wanted.language("to") else problem {
+        done(.Err($problem))
+        return
+    }
+    if to == "auto" {
+        done(.Err(invalid("give the language to translate into")))
+        return
+    }
+    const source = if from == "" { "auto" } else { from }
+    const target = if to == "" { config().Target() } else { to }
+    config().ReadyBackend(fn($backend translate.Backend) void capture($done, $body, $source, $target) {
+        const pieces = translate.SplitText(body, backend.RequestLimit())
+        translatePiece(pieceWork {
+            body = text.Copy(body) from = text.Copy(source) to = text.Copy(target) backend = backend pieces = pieces
+            result = "" detected = "" provider = ""
+        }, 0, $done)
+    })
+}
+
+fn languagesReport() String {
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    putText(&out, "default_to", config().Target())
+    putText(&out, "service", translate.NewBackend(config().Backend()).Title())
+    out.SetMemberName("languages")
+    out.BeginArray()
+    translate.BuiltinLanguages().Each(fn(index i32, known translate.Language) void capture(&out) {
+        discard index
+        out.BeginObject()
+        putText(&out, "code", known.Code)
+        putText(&out, "name", known.Name)
+        out.EndObject()
+    })
+    out.EndArray()
+    out.EndObject()
+    out.Text()
+}
+
+fn historyReport(wanted wishes) String {
+    const query = gio.Utf8Casefold(wanted.word("query"))
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    out.SetMemberName("recent")
+    out.BeginArray()
+    history().Items().Each(fn(index i32, entry translate.HistoryEntry) void capture(&out, query) {
+        discard index
+        if query == "" || text.Contains(gio.Utf8Casefold(entry.Text), query) || text.Contains(gio.Utf8Casefold(entry.Translation), query) {
+            writeEntry(&out, entry)
+        }
+    })
+    out.EndArray()
+    out.SetMemberName("phrases")
+    out.BeginArray()
+    phrasebook().Search(query).Each(fn(index i32, entry translate.HistoryEntry) void capture(&out) {
+        discard index
+        writeEntry(&out, entry)
+    })
+    out.EndArray()
+    out.EndObject()
+    out.Text()
+}
+
+fn entryReport(name String, entry translate.HistoryEntry, undo String) String {
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    out.SetMemberName(name)
+    writeEntry(&out, entry)
+    putText(&out, "undo", undo)
+    out.EndObject()
+    out.Text()
+}
+
+fn savePhrase(wanted wishes) Result<String, intentProblem> {
+    const from = wanted.language("from") else problem { return .Err($problem) }
+    const to = wanted.language("to") else problem { return .Err($problem) }
+    if from == "" || from == "auto" || to == "" || to == "auto" return .Err(invalid("give both languages"))
+    const saved = phrasebook().Add(from, to, wanted.word("text"), wanted.word("translation"), nowSeconds()) else {
+        return .Err(failed("the phrase was not saved"))
+    }
+    if phrasebook().Find(from, to, wanted.word("text")).IsNone() return .Err(failed("the phrase was not saved"))
+    .Ok(entryReport("saved", saved, "translate_remove_phrase with the same text, from and to"))
+}
+
+fn removePhrase(wanted wishes) Result<String, intentProblem> {
+    const from = wanted.language("from") else problem { return .Err($problem) }
+    const to = wanted.language("to") else problem { return .Err($problem) }
+    const entry = phrasebook().Find(from, to, wanted.word("text")) else {
+        return .Err(intentProblem { kind = .NotFound message = "no saved phrase matches" })
+    }
+    phrasebook().Remove(entry)
+    if phrasebook().Find(from, to, wanted.word("text")).IsSome() return .Err(failed("the phrase is still saved"))
+    .Ok(entryReport("removed", entry, "translate_save_phrase with the same fields"))
+}
+
+/// Runs the work of an intent and answers when it ends; the application stays open until then.
+fn dispatch(call sinty.AgentCall, $work fn(wishes, $fn($Result<String, intentProblem>) void) void) void {
+    translateHost().Hold()
+    const kept = sinty.KeepAgentCall(call)
+    work(readWishes(call), fn($result Result<String, intentProblem>) void capture($kept) {
+        match result {
+            Ok(found): sinty.ReplyIntent(kept, found)
+            Err(problem): sinty.FailIntent(kept, problem.kind, problem.message)
+        }
+        translateHost().Release()
+    })
+}
+
+fn reply(call sinty.AgentCall, $result Result<String, intentProblem>) void {
+    match result {
+        Ok(found): sinty.ReplyIntent(call, found)
+        Err(problem): sinty.FailIntent(call, problem.kind, problem.message)
+    }
+}
+
+fn installIntents(host sinty.AppHost) void {
+    host.AddIntent("translate_text",
+        "Translate text with the online service chosen in Translate (the text is sent to it). from is detected when left out; to defaults to the language set in Translate. Long text is split and joined back.",
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"},\"from\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
+        .Read, fn(call sinty.AgentCall) void { dispatch(call, answerText) })
+    host.AddIntent("translate_languages", "The languages Translate knows, by code and name, the default target and the online service in use.",
+        "{\"type\":\"object\",\"properties\":{}}", .Read, fn(call sinty.AgentCall) void { sinty.ReplyIntent(call, languagesReport()) })
+    host.AddIntent("translate_history", "Recent translations and saved phrases, optionally filtered by words in the text or the translation.",
+        "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}", .Read,
+        fn(call sinty.AgentCall) void { sinty.ReplyIntent(call, historyReport(readWishes(call))) })
+    host.AddIntent("translate_save_phrase", "Save a text and its translation in the phrasebook.",
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"translation\":{\"type\":\"string\"},\"from\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"}},\"required\":[\"text\",\"translation\",\"from\",\"to\"]}",
+        .Undoable, fn(call sinty.AgentCall) void { reply(call, savePhrase(readWishes(call))) })
+    host.AddIntent("translate_remove_phrase", "Remove a saved phrase from the phrasebook.",
+        "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"from\":{\"type\":\"string\"},\"to\":{\"type\":\"string\"}},\"required\":[\"text\",\"from\",\"to\"]}",
+        .Undoable, fn(call sinty.AgentCall) void { reply(call, removePhrase(readWishes(call))) })
+}

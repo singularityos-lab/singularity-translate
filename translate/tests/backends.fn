@@ -1,0 +1,185 @@
+package singularity.translate
+
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import sit.gio as gio
+import std.json as tree
+import std.text
+import texts
+
+fn expect(held bool, what String) void { if !held { fail(what) } }
+
+fn fixture(name String) String {
+    const content = sinty.TryReadTextFile("tests/fixtures/" + name) else { fail("a fixture is missing: " + name) }
+    content
+}
+
+fn listOf($result Result<col.Vec<Language>, TranslateProblem>) col.Vec<Language> {
+    const list = result else problem { fail(problem.Message) }
+    list
+}
+
+fn listProblem($result Result<col.Vec<Language>, TranslateProblem>) TranslateProblem {
+    match result {
+        Ok(list): {
+            discard list
+            fail("expected a problem")
+        }
+        Err(problem): problem
+    }
+}
+
+fn translationOf($result Result<Translation, TranslateProblem>) Translation {
+    const found = result else problem { fail(problem.Message) }
+    found
+}
+
+fn problemOf($result Result<Translation, TranslateProblem>) TranslateProblem {
+    match result {
+        Ok(found): fail("expected a problem, not " + found.Text)
+        Err(problem): problem
+    }
+}
+
+fn objectOf(source String) own tree.Object {
+    const root = tree.Parse(source) else { fail("the request is not JSON") }
+    match root {
+        Object(found): found
+        _: fail("the request is not an object")
+    }
+}
+
+test "/libre/languages" {
+    const list = listOf(LibreParseLanguages(fixture("libre_languages.json")))
+    expect(list.Len() == 4, "list.Len() == 4")
+    expect(col.At(list, 0).Code == "en" && col.At(list, 0).Name == "English", "col.At(list, 0).Code == 'en' && col.At(list, 0).Name == 'English'")
+    expect(col.At(list, 2).Code == "zh-Hans" && col.At(list, 2).Name == "Chinese (Simplified)", "col.At(list, 2).Code == 'zh-Hans' && col.At(list, 2).Name == 'Chinese (Simplified)'")
+    expect(col.At(list, 3).Code == "de", "col.At(list, 3).Code == 'de'")
+}
+
+test "/libre/languages-error" {
+    const refused = listProblem(LibreParseLanguages(fixture("libre_error_key.json")))
+    expect(refused.Is(.Failed), "refused.Is(.Failed)")
+    expect(text.Contains(refused.Message, "API key"), "text.Contains(refused.Message, 'API key')")
+    expect(listProblem(LibreParseLanguages(fixture("broken.txt"))).Is(.Failed), "listProblem(LibreParseLanguages(fixture('broken.txt'))).Is(.Failed)")
+}
+
+test "/libre/translation" {
+    const found = translationOf(LibreParseTranslation(fixture("libre_translate.json")))
+    expect(found.Text == "Ciao, mondo!", "found.Text == 'Ciao, mondo!'")
+    expect(found.Detected == "en", "found.Detected == 'en'")
+    const plain = translationOf(LibreParseTranslation(fixture("libre_translate_plain.json")))
+    expect(plain.Text == "Guten Morgen", "plain.Text == 'Guten Morgen'")
+    expect(plain.Detected == "", "plain.Detected == ''")
+    expect(problemOf(LibreParseTranslation(fixture("libre_error_key.json"))).Is(.Failed), "problemOf(LibreParseTranslation(fixture('libre_error_key.json'))).Is(.Failed)")
+    expect(text.StartsWith(errorOf(fixture("libre_error_key.json")), "Visit"), "text.StartsWith(errorOf(fixture('libre_error_key.json')), 'Visit')")
+    expect(LibreParseError(fixture("broken.txt")).IsNone(), "LibreParseError(fixture('broken.txt')).IsNone()")
+    expect(LibreParseError(fixture("libre_translate.json")).IsNone(), "LibreParseError(fixture('libre_translate.json')).IsNone()")
+}
+
+test "/libre/limits" {
+    expect(LibreParseCharLimit(fixture("libre_settings.json")) == 2000, "LibreParseCharLimit(fixture('libre_settings.json')) == 2000")
+    expect(LibreParseCharLimit(fixture("libre_settings_unlimited.json")) == -1, "LibreParseCharLimit(fixture('libre_settings_unlimited.json')) == -1")
+    expect(LibreParseCharLimit(fixture("broken.txt")) == -1, "LibreParseCharLimit(fixture('broken.txt')) == -1")
+}
+
+test "/libre/request" {
+    var request = objectOf(LibreBuildRequest("Say \"hi\"\n", "auto", "it", ""))
+    expect(json.TakeText(&request, "q", "") == "Say \"hi\"\n", "json.TakeText(&request, 'q', '') == 'Say 'hi'n'")
+    expect(json.TakeText(&request, "source", "") == "auto", "json.TakeText(&request, 'source', '') == 'auto'")
+    expect(json.TakeText(&request, "target", "") == "it", "json.TakeText(&request, 'target', '') == 'it'")
+    expect(json.TakeText(&request, "format", "") == "text", "json.TakeText(&request, 'format', '') == 'text'")
+    expect(json.TakeText(&request, "api_key", "none") == "none", "json.TakeText(&request, 'api_key', 'none') == 'none'")
+    var withKey = objectOf(LibreBuildRequest("x", "en", "de", "k-123"))
+    expect(json.TakeText(&withKey, "api_key", "") == "k-123", "json.TakeText(&withKey, 'api_key', '') == 'k-123'")
+}
+
+test "/lingva/languages" {
+    const list = listOf(LingvaParseLanguages(fixture("lingva_languages.json")))
+    expect(list.Len() == 4, "list.Len() == 4")
+    var index = 0
+    while index < list.Len() {
+        expect(col.At(list, index).Code != "auto", "col.At(list, index).Code != 'auto'")
+        index += 1
+    }
+    expect(col.At(list, 3).Code == "zh_HANT", "col.At(list, 3).Code == 'zh_HANT'")
+}
+
+test "/lingva/translation" {
+    const found = translationOf(LingvaParseTranslation(fixture("lingva_translate.json")))
+    expect(found.Text == "Buongiorno a tutti", "found.Text == 'Buongiorno a tutti'")
+    expect(found.Detected == "en", "found.Detected == 'en'")
+    const problem = problemOf(LingvaParseTranslation(fixture("lingva_error.json")))
+    expect(problem.Is(.Failed), "problem.Is(.Failed)")
+    expect(problem.Message == "Invalid target language", "problem.Message == 'Invalid target language'")
+}
+
+test "/lingva/audio" {
+    const audio = LingvaParseAudio(fixture("lingva_audio.json")) else problem { fail(problem.Message) }
+    const size = audio.Len() else { 0 }
+    expect(size == 14, "size == 14")
+    const first = audio.At(0) else { 0 }
+    const second = audio.At(1) else { 0 }
+    const third = audio.At(2) else { 0 }
+    expect(first == 73 && second == 68 && third == 51, "first == 73 && second == 68 && third == 51")
+    match LingvaParseAudio(fixture("lingva_audio_bad.json")) {
+        Ok(found): {
+            discard found
+            fail("expected a problem")
+        }
+        Err(problem): expect(problem.Is(.Failed), "problem.Is(.Failed)")
+    }
+}
+
+test "/lingva/paths" {
+    expect(LingvaTranslatePath("auto", "it", "a/b c?") == "/api/v1/auto/it/a%2Fb%20c%3F", "LingvaTranslatePath('auto', 'it', 'a/b c?') == '/api/v1/auto/it/a%2Fb%20c%3F'")
+    expect(LingvaAudioPath("en", "hi #1") == "/api/v1/audio/en/hi%20%231", "LingvaAudioPath('en', 'hi #1') == '/api/v1/audio/en/hi%20%231'")
+    expect(LingvaTranslatePath("en", "de", "caffè") == "/api/v1/en/de/caff%C3%A8", "LingvaTranslatePath('en', 'de', 'caffè') == '/api/v1/en/de/caff%C3%A8'")
+}
+
+test "/mymemory/translation" {
+    const found = translationOf(MyMemoryParseTranslation(fixture("mymemory_ok.json")))
+    expect(found.Text == "L'albero & il \"fiore\"", "found.Text == 'L'albero & il 'fiore''")
+    expect(found.Detected == "en", "found.Detected == 'en'")
+    expect(problemOf(MyMemoryParseTranslation(fixture("mymemory_quota.json"))).Is(.RateLimited), "problemOf(MyMemoryParseTranslation(fixture('mymemory_quota.json'))).Is(.RateLimited)")
+    const pair = problemOf(MyMemoryParseTranslation(fixture("mymemory_badpair.json")))
+    expect(pair.Is(.Failed), "pair.Is(.Failed)")
+    expect(text.Contains(pair.Message, "INVALID TARGET"), "text.Contains(pair.Message, 'INVALID TARGET')")
+}
+
+test "/mymemory/url" {
+    expect(MyMemoryTranslateUrl("Hello world!", "en", "it") == MyMemoryEndpoint() + "?q=Hello%20world%21&langpair=en%7Cit", "MyMemoryTranslateUrl('Hello world!', 'en', 'it') == MyMemoryEndpoint() + '?q=Hello%20world%21&langpair=en%7Cit'")
+    expect(MyMemoryTranslateUrl("a&b", "auto", "de") == MyMemoryEndpoint() + "?q=a%26b&langpair=Autodetect%7Cde", "MyMemoryTranslateUrl('a&b', 'auto', 'de') == MyMemoryEndpoint() + '?q=a%26b&langpair=Autodetect%7Cde'")
+}
+
+test "/mymemory/entities" {
+    expect(MyMemoryDecodeEntities("plain") == "plain", "MyMemoryDecodeEntities('plain') == 'plain'")
+    expect(MyMemoryDecodeEntities("&lt;b&gt; &#233;t&#xE9; &unknown; & done") == "<b> été &unknown; & done", "MyMemoryDecodeEntities('&lt;b&gt; &#233;t&#xE9; &unknown; & done') == '<b> été &unknown; & done'")
+}
+
+test "/http/errors" {
+    expect(StatusProblem(429, "", "S").Is(.RateLimited), "StatusProblem(429, '', 'S').Is(.RateLimited)")
+    expect(StatusProblem(403, "bad key", "S").Is(.Auth), "StatusProblem(403, 'bad key', 'S').Is(.Auth)")
+    expect(StatusProblem(502, "", "S").Is(.Unreachable), "StatusProblem(502, '', 'S').Is(.Unreachable)")
+    expect(StatusProblem(404, "", "S").Is(.Unreachable), "StatusProblem(404, '', 'S').Is(.Unreachable)")
+    expect(StatusProblem(413, "", "S").Is(.TooLong), "StatusProblem(413, '', 'S').Is(.TooLong)")
+    expect(StatusProblem(400, "Invalid request", "S").Is(.Failed), "StatusProblem(400, 'Invalid request', 'S').Is(.Failed)")
+    expect(StatusProblem(400, "Invalid request", "S").Message == "Invalid request", "StatusProblem(400, 'Invalid request', 'S').Message == 'Invalid request'")
+    expect(StatusProblem(502, "", "S").Message == "S error 502.", "StatusProblem(502, '', 'S').Message == 'S error 502.'")
+}
+
+test "/http/instance" {
+    expect(NormalizeInstance(" translate.example.org/ ") == "https://translate.example.org", "NormalizeInstance(' translate.example.org/ ') == 'https://translate.example.org'")
+    expect(NormalizeInstance("http://10.0.0.2:5000//") == "http://10.0.0.2:5000", "NormalizeInstance('http://10.0.0.2:5000//') == 'http://10.0.0.2:5000'")
+    expect(NormalizeInstance("") == "", "NormalizeInstance('') == ''")
+    expect(HostOf("https://lingva.example/api") == "lingva.example", "HostOf('https://lingva.example/api') == 'lingva.example'")
+}
+
+test "/languages/names" {
+    const list = BuiltinLanguages()
+    expect(list.Len() > 60, "list.Len() > 60")
+    expect(LanguageName(list, "it") == "Italian", "LanguageName(list, 'it') == 'Italian'")
+    expect(LanguageName(list, "pt-BR") == "Portuguese", "LanguageName(list, 'pt-BR') == 'Portuguese'")
+    expect(LanguageName(list, "xx") == "xx", "LanguageName(list, 'xx') == 'xx'")
+}

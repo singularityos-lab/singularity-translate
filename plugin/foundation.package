@@ -1,0 +1,16 @@
+format foundation.package/v1
+name translatetile
+version 0.1.0
+language 1
+fcs strict
+native_library c
+native_name singularity_translate_tile
+target linux
+source src
+dependency singularity.translate 0.2.0 path ../translate
+dependency sit 1.0.0 path ../../libsinty-own/sit/foundation/sit
+dependency sinty 0.1.62 path ../../libsinty-own/repo/sinty
+dependency sinty.shellplugins 0.1.0 path ../../libsinty-own/repo/shellplugins
+dependency sinty.i18n 0.1.6 path ../../libsinty-own/repo/i18n
+dependency sinty.collections ^0.1.2 registry foundation
+dependency texts ^0.1.15 registry foundation

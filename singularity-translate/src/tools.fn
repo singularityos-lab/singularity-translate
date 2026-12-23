@@ -1,0 +1,674 @@
+package main
+
+import singularity.translate as translate
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import sit.gio as gio
+import std.bytes
+import std.fs
+import std.text
+import texts
+
+/// The largest file that is translated.
+fn maximumBytes() u64 { 2097152 }
+
+/// The widgets of the window that translates a file.
+struct fileDialog {
+    id i32
+    dialog sinty.AppDialog
+    progress sinty.CircularProgress
+    status sit.Label
+    pair sit.Label
+    preview sit.TextView
+    scroll sit.ScrolledWindow
+    close sit.Button
+    retry sit.Button
+    save sit.Button
+}
+
+struct fileJob {
+    path String
+    source String
+    target String
+    targetName String
+    backend translate.Backend
+    job Option<translate.DocumentJob>
+    result String
+    running bool
+}
+
+@threadlocal
+var fileJobs col.Map<fileJob> = col.NewMap<fileJob>()
+
+@threadlocal
+var lastDialog i32 = 0
+
+methods fileDialog {
+    fn key(self) String { translate.Number(self.id) }
+
+    fn changeJob(self, $act fn(&fileJob) void) void {
+        fileJobs.Edit(fn(&all col.Map<fileJob>) void capture(self, $act) { discard all.Edit(self.key(), $act) })
+    }
+
+    fn word(self, $read fn(fileJob) String) String {
+        var found = ""
+        fileJobs.With(fn(all col.Map<fileJob>) void capture(self, &found, $read) {
+            discard all.Visit(self.key(), fn(state fileJob) void capture(&found, $read) { found = read(state) })
+        })
+        found
+    }
+
+    fn path(self) String { self.word(fn(state fileJob) String { text.Copy(state.path) }) }
+
+    fn target(self) String { self.word(fn(state fileJob) String { text.Copy(state.target) }) }
+
+    fn source(self) String { self.word(fn(state fileJob) String { text.Copy(state.source) }) }
+
+    fn targetName(self) String { self.word(fn(state fileJob) String { text.Copy(state.targetName) }) }
+
+    fn result(self) String { self.word(fn(state fileJob) String { text.Copy(state.result) }) }
+
+    fn backend(self) translate.Backend {
+        var found = translate.NewBackend("libretranslate")
+        fileJobs.With(fn(all col.Map<fileJob>) void capture(self, &found) {
+            discard all.Visit(self.key(), fn(state fileJob) void capture(&found) { found = state.backend.Clone() })
+        })
+        found
+    }
+
+    fn job(self) Option<translate.DocumentJob> {
+        var found Option<translate.DocumentJob> = .None
+        fileJobs.With(fn(all col.Map<fileJob>) void capture(self, &found) {
+            discard all.Visit(self.key(), fn(state fileJob) void capture(&found) {
+                match state.job {
+                    Some(job): { found = .Some(job.Clone()) }
+                    None: {}
+                }
+            })
+        })
+        found
+    }
+
+    fn fail(self, message String) void {
+        self.changeJob(fn(&state fileJob) void { state.running = false })
+        self.status.SetLabel(message)
+        self.status.AddCssClass("error")
+        self.close.SetLabel(tr("Close"))
+    }
+
+    fn showProgress(self) void {
+        const job = self.job() else { return }
+        const total = job.Total()
+        const parts = if total > 0 { total } else { 1 }
+        self.progress.SetFraction(f64.From(job.Done()) / f64.From(parts))
+        const now = if job.Done() + 1 < total { job.Done() + 1 } else { total }
+        self.status.SetLabel(i18n.Fill2(tr("Translating part %d of %d"), translate.Number(now), translate.Number(total)))
+    }
+
+    /// Reads the file and starts its translation.
+    fn start(self) void {
+        const source = self.source()
+        const target = self.target()
+        if text.Equal(source, target) {
+            self.fail(i18n.Fill1(tr("The text is already in %s."), translate.LanguageName(translate.BuiltinLanguages(), target)))
+            return
+        }
+        const path = self.path()
+        const size = fs.Size(path) else { 0 }
+        if size > maximumBytes() {
+            self.fail(i18n.Fill1(tr("File too large. The limit is %s."), gio.FormatSize(maximumBytes())))
+            return
+        }
+        const data = gio.FileGetContents(path) else problem {
+            self.fail(i18n.Fill1(tr("The file could not be read: %s"), problem.Message))
+            return
+        }
+        const words = translate.DecodeDocument(data)
+        const segments = if translate.IsMarkdown(gio.PathBasename(path)) { translate.ReadMarkdown(words) } else { translate.ReadPlain(words) }
+        const job = translate.NewDocumentJob(segments, self.backend().RequestLimit())
+        if job.RequestCount() == 0 {
+            job.Close()
+            self.fail(tr("There is no text to translate in this file."))
+            return
+        }
+        const dialog = self.handle()
+        job.OnProgress(fn() void capture(dialog) { dialog.showProgress() })
+        const kept = job.Clone()
+        self.changeJob(fn(&state fileJob) void capture($kept) { state.job = .Some($kept) })
+        self.run()
+    }
+
+    fn handle(self) fileDialog {
+        fileDialog {
+            id = self.id dialog = self.dialog progress = self.progress status = self.status pair = self.pair preview = self.preview
+            scroll = self.scroll close = self.close retry = self.retry save = self.save
+        }
+    }
+
+    fn run(self) void {
+        const job = self.job() else { return }
+        if self.word(fn(state fileJob) String { if state.running { "yes" } else { "" } }) != "" return
+        self.changeJob(fn(&state fileJob) void { state.running = true })
+        self.status.RemoveCssClass("error")
+        self.retry.SetVisible(false)
+        self.close.SetLabel(tr("Cancel"))
+        self.showProgress()
+        const dialog = self.handle()
+        job.Run(self.backend(), self.source(), self.target(), fn($result Result<void, translate.TranslateProblem>) void capture(dialog) {
+            if !dialog.dialog.Window.IsAlive() return
+            result else problem {
+                dialog.changeJob(fn(&state fileJob) void { state.running = false })
+                if problem.Is(.Cancelled) return
+                dialog.fail(i18n.Fill1(tr("Translation stopped: %s"), problem.Message))
+                dialog.retry.SetVisible(true)
+                return
+            }
+            dialog.finish()
+        })
+    }
+
+    fn finish(self) void {
+        const job = self.job() else { return }
+        const result = job.Assemble()
+        const shown = text.Copy(result)
+        self.changeJob(fn(&state fileJob) void capture($result) {
+            state.running = false
+            state.result = result
+        })
+        self.progress.SetFraction(1.0)
+        const detected = job.Detected()
+        if self.source() == "auto" && detected != "" {
+            self.pair.SetLabel(i18n.Fill2(tr("%s to %s"), translate.LanguageName(translate.BuiltinLanguages(), detected), self.targetName()))
+        }
+        const total = job.Total()
+        self.status.SetLabel(i18n.Fill1(translate.TrN("Translated in %d part. Review it, then save it.", "Translated in %d parts.", total), translate.Number(total)))
+        setContent(self.preview, shown)
+        self.scroll.SetVisible(true)
+        self.save.SetVisible(true)
+        self.close.SetLabel(tr("Close"))
+        discard self.save.GrabFocus()
+    }
+
+    fn saveAs(self) void {
+        const path = self.path()
+        const chooser = sit.NewFileDialog()
+        chooser.SetTitle(tr("Save Translation"))
+        chooser.SetInitialName(suggestedName(gio.PathBasename(path), self.target()))
+        chooser.SetInitialFolder(gio.PathDirname(path))
+        const dialog = self.handle()
+        chooser.SaveAsync(.Some(self.dialog.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture(dialog) {
+            const chosen = asked.SaveFinish($result) else problem {
+                discard problem
+                return
+            }
+            gio.FileSetContents(chosen, bytes.FromText(dialog.result())) else problem {
+                dialog.status.AddCssClass("error")
+                dialog.status.SetLabel(i18n.Fill1(tr("The file could not be saved: %s"), problem.Message))
+                return
+            }
+            dialog.status.RemoveCssClass("error")
+            dialog.status.SetLabel(i18n.Fill1(tr("Saved as %s"), gio.PathBasename(chosen)))
+        })
+    }
+
+    fn forget(self) void {
+        match self.job() {
+            Some(job): {
+                job.Cancel()
+                job.Close()
+            }
+            None: {}
+        }
+        fileJobs.Edit(fn(&all col.Map<fileJob>) void capture(self) { discard all.Remove(self.key()) })
+    }
+}
+
+/// Puts the language before the ending of a file name.
+fn suggestedName(name String, target String) String {
+    const size = text.ByteLen(name)
+    var dot u64 = 0
+    var index u64 = 0
+    while index < size {
+        if texts.ByteAt(name, index) == 46 { dot = index }
+        index += 1
+    }
+    if dot == 0 return name + "." + target
+    texts.Slice(name, 0, dot) + "." + target + texts.Slice(name, dot, size)
+}
+
+fn fileHead(path String, pair sit.Label) sit.Box {
+    const head = sit.NewBox(.Horizontal, 14)
+    const icon = sit.NewImageFromIconName("text-x-generic")
+    icon.SetPixelSize(48)
+    head.Append(icon)
+    const names = sit.NewBox(.Vertical, 2)
+    names.SetValign(.Center)
+    const name = sit.NewLabel(gio.PathBasename(path))
+    name.SetXalign(0.0)
+    name.SetEllipsize(.Middle)
+    name.AddCssClass("heading")
+    names.Append(name)
+    pair.SetXalign(0.0)
+    pair.AddCssClass("dim-label")
+    names.Append(pair)
+    head.Append(names)
+    head
+}
+
+fn newPreview() sit.TextView {
+    const preview = sit.NewTextView()
+    preview.SetEditable(false)
+    preview.SetCursorVisible(false)
+    preview.SetWrapMode(.WordChar)
+    preview.SetMonospace(true)
+    preview.SetTopMargin(8)
+    preview.SetBottomMargin(8)
+    preview.SetLeftMargin(10)
+    preview.SetRightMargin(10)
+    preview.AddCssClass("translate-file-preview")
+    sinty.SetAccessibleLabel(preview, tr("Translated file"))
+    preview
+}
+
+fn newFileDialog(parent sit.Window, path String) fileDialog {
+    const source = config().Source()
+    const target = config().Target()
+    const targetName = languageName(target)
+    const dialog = sinty.NewAppDialog(parent, tr("Translate File"), 520, false)
+    const box = sit.NewBox(.Vertical, 12)
+    box.SetMarginTop(24)
+    box.SetMarginBottom(24)
+    box.SetMarginStart(28)
+    box.SetMarginEnd(28)
+    const pair = sit.NewLabel(if source == "auto" { i18n.Fill1(tr("To %s"), targetName) } else { i18n.Fill2(tr("%s to %s"), languageName(source), targetName) })
+    box.Append(fileHead(path, pair))
+
+    const row = sit.NewBox(.Horizontal, 16)
+    row.SetMarginTop(8)
+    const progress = sinty.NewCircularProgress(56)
+    progress.Widget.SetValign(.Center)
+    row.Append(progress.Widget)
+    const status = sit.NewLabel(tr("Reading the file…"))
+    status.SetXalign(0.0)
+    status.SetWrap(true)
+    status.SetHexpand(true)
+    status.SetValign(.Center)
+    row.Append(status)
+    box.Append(row)
+
+    const preview = newPreview()
+    const scroll = textScroll(preview)
+    scroll.SetMinContentHeight(240)
+    scroll.SetMaxContentHeight(240)
+    scroll.AddCssClass("translate-file-preview")
+    scroll.SetVisible(false)
+    box.Append(scroll)
+
+    const buttons = sit.NewBox(.Horizontal, 12)
+    buttons.SetHalign(.End)
+    buttons.SetMarginTop(8)
+    const close = pillButton(tr("Cancel"))
+    discard close.OnClicked(fn() void capture(dialog) { dialog.CloseDialog() })
+    dialog.SetCancelButton(close)
+    buttons.Append(close)
+    const retry = pillButton(tr("Try Again"))
+    retry.SetVisible(false)
+    buttons.Append(retry)
+    const save = suggestedButton(tr("Save As…"))
+    save.SetVisible(false)
+    buttons.Append(save)
+    box.Append(buttons)
+    dialog.Content.Append(box)
+
+    const id = lastDialog.Edit(fn(&held i32) i32 {
+        const next = held + 1
+        held = next
+        next
+    })
+    const made = fileDialog {
+        id = id dialog = dialog progress = progress status = status pair = pair preview = preview scroll = scroll
+        close = close retry = retry save = save
+    }
+    const file = text.Copy(path)
+    const backend = currentBackend()
+    const key = made.key()
+    fileJobs.Edit(fn(&all col.Map<fileJob>) void capture(key, $file, $source, $target, $targetName, $backend) {
+        all.Set(key, fileJob {
+            path = file source = source target = target targetName = targetName backend = backend job = .None result = "" running = false
+        })
+    })
+    connectFileDialog(made)
+    made
+}
+
+fn connectFileDialog(made fileDialog) void {
+    discard made.close.OnClicked(fn() void capture(made) {
+        match made.job() {
+            Some(job): job.Cancel()
+            None: {}
+        }
+    })
+    discard made.retry.OnClicked(fn() void capture(made) { made.run() })
+    discard made.save.OnClicked(fn() void capture(made) { made.saveAs() })
+    const keys = sit.NewEventControllerKey()
+    discard keys.OnKeyPressed(fn(key u32, code u32, state u32) bool capture(made) {
+        discard code
+        if key != 115 || (state & sit.ModifierTypeControlMask()) == 0 || !made.save.GetVisible() return false
+        made.saveAs()
+        true
+    })
+    made.dialog.Window.AddController(keys)
+    discard made.dialog.Window.OnDestroy(fn() void capture(made) { made.forget() })
+}
+
+/// Opens the window that translates a file.
+fn openDocument(path String) void {
+    const shown = currentTranslate() else { return }
+    const made = newFileDialog(shown.window.Window, path)
+    made.dialog.OpenDialog()
+    made.start()
+}
+
+/// The widgets of the small window that translates the clipboard.
+struct quickDialog {
+    dialog sinty.AppDialog
+    pair sit.Label
+    words sit.Label
+    result sit.Label
+    scroll sit.ScrolledWindow
+    stack sit.Stack
+    problem sit.Label
+    copy sit.Button
+    open sit.Button
+}
+
+struct quickState {
+    dialog Option<quickDialog>
+    words String
+    translation String
+    detected String
+    started bool
+    serial u32
+}
+
+@threadlocal
+var quick quickState = quickState { dialog = .None words = "" translation = "" detected = "" started = false serial = 0 }
+
+fn currentQuick() Option<quickDialog> { quick.With(fn(held quickState) Option<quickDialog> { held.dialog }) }
+
+fn quickWords() String { quick.With(fn(held quickState) String { text.Copy(held.words) }) }
+
+fn quickTranslation() String { quick.With(fn(held quickState) String { text.Copy(held.translation) }) }
+
+fn quickDetected() String { quick.With(fn(held quickState) String { text.Copy(held.detected) }) }
+
+fn quickIs(serial u32) bool { quick.With(fn(held quickState) bool capture(serial) { held.serial == serial && held.dialog.IsSome() }) }
+
+fn quickSerial() u32 { quick.With(fn(held quickState) u32 { held.serial }) }
+
+fn builtinName(code String) String { translate.LanguageName(translate.BuiltinLanguages(), code) }
+
+methods quickDialog {
+    fn showPair(self) void {
+        const source = config().Source()
+        const detected = quickDetected()
+        var from = builtinName(source)
+        if source == "auto" { from = if detected != "" { i18n.Fill1(tr("%s (Detected)"), builtinName(detected)) } else { tr("Detect Language") } }
+        self.pair.SetLabel(i18n.Fill2(tr("%s to %s"), from, builtinName(config().Target())))
+    }
+
+    fn copyTranslation(self) void {
+        const translation = quickTranslation()
+        if translation == "" return
+        self.dialog.Window.GetClipboard().SetText(translation)
+        self.copy.SetLabel(tr("Copied"))
+        const button = self.copy
+        discard sit.AddTimeout(sit.PriorityDefault(), 1500, fn() bool capture(button) {
+            if button.IsAlive() { button.SetLabel(tr("Copy")) }
+            false
+        })
+    }
+
+    fn showResult(self, value String) void {
+        self.result.SetLabel(value)
+        const width = if self.stack.GetWidth() > 0 { self.stack.GetWidth() } else { 432 }
+        const natural = self.result.Measure(.Vertical, width).Natural
+        self.scroll.SetMinContentHeight(if natural < 320 { natural } else { 320 })
+        self.stack.SetVisibleChildName("result")
+        self.copy.SetSensitive(true)
+    }
+
+    fn showProblem(self, message String) void {
+        self.problem.SetLabel(message)
+        self.stack.SetVisibleChildName("problem")
+        self.copy.SetSensitive(false)
+    }
+}
+
+fn quickLabel() sit.Label {
+    const label = sit.NewLabel("")
+    label.SetXalign(0.0)
+    label.SetWrap(true)
+    label.SetWrapMode(.WordChar)
+    label
+}
+
+fn quickLoading() sit.Box {
+    const loading = sit.NewBox(.Horizontal, 10)
+    loading.SetHalign(.Center)
+    const spinner = sit.NewSpinner()
+    spinner.SetSpinning(true)
+    loading.Append(spinner)
+    const label = sit.NewLabel(tr("Translating…"))
+    label.AddCssClass("dim-label")
+    loading.Append(label)
+    loading
+}
+
+/// Translates the clipboard in a small window of its own.
+fn quickTranslate() void {
+    match currentQuick() {
+        Some(before): {
+            quick.Edit(fn(&held quickState) void { held.dialog = .None })
+            before.dialog.Window.Close()
+        }
+        None: {}
+    }
+    const made = newQuickDialog()
+    quick.Edit(fn(&held quickState) void capture(made) {
+        const next = held.serial + 1
+        held = quickState { dialog = .Some(made) words = "" translation = "" detected = "" started = false serial = next }
+    })
+    connectQuickDialog(made)
+    made.showPair()
+    made.dialog.OpenDialog()
+}
+
+fn newQuickDialog() quickDialog {
+    const dialog = sinty.NewApplicationDialog(.Some(translateHost().Application.Native), tr("Quick Translation"), 480, false)
+    const box = sit.NewBox(.Vertical, 10)
+    box.SetMarginTop(16)
+    box.SetMarginBottom(22)
+    box.SetMarginStart(24)
+    box.SetMarginEnd(24)
+    const pair = sit.NewLabel("")
+    pair.SetXalign(0.0)
+    pair.AddCssClass("caption")
+    pair.AddCssClass("dim-label")
+    box.Append(pair)
+    const words = quickLabel()
+    words.SetLines(3)
+    words.SetEllipsize(.End)
+    words.AddCssClass("dim-label")
+    box.Append(words)
+
+    const result = quickLabel()
+    result.SetYalign(0.0)
+    result.SetSelectable(true)
+    result.AddCssClass("translate-quick-result")
+    const scroll = textScroll(result)
+    scroll.SetPropagateNaturalHeight(true)
+    scroll.SetMaxContentHeight(320)
+    const problem = sit.NewLabel("")
+    problem.SetWrap(true)
+    problem.SetXalign(0.0)
+    problem.AddCssClass("error")
+    const stack = sit.NewStack()
+    stack.SetVhomogeneous(false)
+    stack.SetTransitionType(.Crossfade)
+    discard stack.AddNamed(quickLoading(), "loading")
+    discard stack.AddNamed(scroll, "result")
+    discard stack.AddNamed(problem, "problem")
+    stack.SetMarginTop(6)
+    box.Append(stack)
+
+    const buttons = sit.NewBox(.Horizontal, 12)
+    buttons.SetHalign(.End)
+    buttons.SetMarginTop(10)
+    const open = pillButton(tr("Open in Translate"))
+    buttons.Append(open)
+    const copy = suggestedButton(tr("Copy"))
+    copy.SetSensitive(false)
+    buttons.Append(copy)
+    box.Append(buttons)
+    dialog.Content.Append(box)
+    quickDialog {
+        dialog = dialog pair = pair words = words result = result scroll = scroll stack = stack problem = problem copy = copy open = open
+    }
+}
+
+fn connectQuickDialog(made quickDialog) void {
+    discard made.open.OnClicked(fn() void capture(made) {
+        showInWindow(quickWords(), quickTranslation(), config().Source(), config().Target())
+        made.dialog.CloseDialog()
+    })
+    discard made.copy.OnClicked(fn() void capture(made) { made.copyTranslation() })
+    const keys = sit.NewEventControllerKey()
+    discard keys.OnKeyPressed(fn(key u32, code u32, state u32) bool capture(made) {
+        discard code
+        if key != 99 || (state & sit.ModifierTypeControlMask()) == 0 return false
+        if !made.copy.GetSensitive() || made.result.GetSelectionBounds().IsSome() return false
+        made.copyTranslation()
+        true
+    })
+    const window = made.dialog.Window
+    window.AddController(keys)
+    const serial = quickSerial()
+    discard window.OnDestroy(fn() void capture(serial) {
+        if quickSerial() == serial { quick.Edit(fn(&held quickState) void { held.dialog = .None }) }
+    })
+    discard window.OnMap(fn() void capture(serial) {
+        const before = quick.Edit(fn(&held quickState) bool {
+            const already = held.started
+            held.started = true
+            already
+        })
+        if before return
+        discard sit.AddTimeout(sit.PriorityDefault(), 120, fn() bool capture(serial) {
+            if quickIs(serial) { readClipboard(serial) }
+            false
+        })
+    })
+}
+
+fn readClipboard(serial u32) void {
+    const shown = currentQuick() else { return }
+    shown.dialog.Window.GetClipboard().ReadTextAsync(.None, fn(clipboard sit.Clipboard, $result sit.ClipboardReadResult) void capture(shown, serial) {
+        const read = match clipboard.ReadTextFinish($result) {
+            Ok(value): texts.Trim(value)
+            Err(problem): {
+                discard problem
+                ""
+            }
+        }
+        if !quickIs(serial) return
+        if read == "" {
+            shown.words.SetLabel("")
+            shown.words.SetVisible(false)
+            shown.open.SetVisible(false)
+            shown.showProblem(tr("No text in the clipboard."))
+            return
+        }
+        translateQuickly(shown, read, serial)
+    })
+}
+
+fn translateQuickly(shown quickDialog, value String, serial u32) void {
+    quick.Edit(fn(&held quickState) void capture(value) { held.words = text.Copy(value) })
+    shown.words.SetLabel(value)
+    shown.words.SetVisible(true)
+    shown.open.SetVisible(true)
+    shown.stack.SetVisibleChildName("loading")
+    if config().Source() == config().Target() {
+        quick.Edit(fn(&held quickState) void capture(value) { held.translation = text.Copy(value) })
+        shown.showResult(value)
+        return
+    }
+    config().ReadyBackend(fn($backend translate.Backend) void capture(shown, serial) {
+        const chosen = backend.Clone()
+        backend.RefreshLimits(fn(limit i32) void capture(shown, $chosen, serial) {
+            if !quickIs(serial) return
+            var used = chosen.Clone()
+            used.Limit = limit
+            runQuickly(shown, used, serial)
+        })
+    })
+}
+
+fn runQuickly(shown quickDialog, used translate.Backend, serial u32) void {
+    const words = quickWords()
+    const chosen = used.Clone()
+    translateWhole(used, words, fn($result Result<String, translate.TranslateProblem>) void capture(shown, $chosen, $words, serial) {
+        if !quickIs(serial) return
+        const found = result else problem {
+            if problem.Is(.Cancelled) return
+            if !translate.MayFallBack(config().Fallback(), chosen, problem, words) {
+                shown.showProblem(problem.Message)
+                return
+            }
+            const reason = text.Copy(problem.Message)
+            translateWhole(translate.NewBackend("mymemory"), words, fn($result Result<String, translate.TranslateProblem>) void capture(shown, $reason, serial) {
+                if !quickIs(serial) return
+                match result {
+                    Ok(found): finishQuickly(shown, found)
+                    Err(problem): { if !problem.Is(.Cancelled) { shown.showProblem(reason) } }
+                }
+            })
+            return
+        }
+        finishQuickly(shown, found)
+    })
+}
+
+/// Translates a text of any length, a part at a time.
+fn translateWhole(used translate.Backend, words String, $done fn($Result<String, translate.TranslateProblem>) void) void {
+    const job = translate.NewDocumentJob(translate.ReadPlain(words), used.RequestLimit())
+    const kept = job.Clone()
+    job.Run(used, config().Source(), config().Target(), fn($result Result<void, translate.TranslateProblem>) void capture($done, $kept) {
+        const detected = texts.Split(kept.Detected(), 45)
+        const whole = texts.Trim(kept.Assemble())
+        kept.Close()
+        result else problem {
+            done(.Err($problem))
+            return
+        }
+        if detected.Len() > 0 && detected.At(0) != "" && detected.At(0) != "auto" {
+            const code = detected.At(0)
+            quick.Edit(fn(&held quickState) void capture($code) { held.detected = code })
+        }
+        done(.Ok(whole))
+    })
+}
+
+fn finishQuickly(shown quickDialog, translation String) void {
+    quick.Edit(fn(&held quickState) void capture(translation) { held.translation = text.Copy(translation) })
+    shown.showResult(translation)
+    discard shown.copy.GrabFocus()
+    shown.showPair()
+    if !config().KeepHistory() return
+    const detected = quickDetected()
+    const source = if config().Source() == "auto" && detected != "" { detected } else { config().Source() }
+    history().Add(translate.NewHistoryEntry(source, config().Target(), quickWords(), translation, nowSeconds()))
+}

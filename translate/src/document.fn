@@ -1,0 +1,964 @@
+package singularity.translate
+
+import sinty.collections as col
+import sit.gio as gio
+import std.bytes
+import std.text
+import texts
+
+/// A piece of a document: words to translate, or something that stays as it is.
+struct Segment implements col.Cloner<Segment> {
+    Text String
+    Translatable bool
+    Result String
+
+    fn Clone(self) Segment {
+        Segment { Text = text.Copy(self.Text) Translatable = self.Translatable Result = text.Copy(self.Result) }
+    }
+}
+
+fn newSegment(value String, translatable bool) Segment {
+    Segment { Text = text.Copy(value) Translatable = translatable Result = "" }
+}
+
+fn isSpace(code u64) bool { code == 32 || code == 9 || code == 10 || code == 13 }
+
+fn endsSentence(code u64) bool {
+    code == 46 || code == 33 || code == 63 || code == 59 || code == 12290 || code == 65281 || code == 65311
+}
+
+/// A place in a text, counted in characters and in bytes.
+struct mark {
+    characters i32
+    offset u64
+}
+
+fn noMark() mark { mark { characters = -1 offset = 0 } }
+
+/// Finds where to cut a text that is longer than the limit, after a paragraph, a line, a sentence or a word when possible.
+fn cutPoint(value String, start u64, limit i32) mark {
+    var paragraph = noMark()
+    var line = noMark()
+    var sentence = noMark()
+    var space = noMark()
+    var before u64 = 0
+    var offset = start
+    var index = 0
+    while index < limit {
+        const rune = texts.RuneAt(value, offset)
+        if rune.Width == 0 break
+        offset += rune.Width
+        const after = mark { characters = index + 1 offset = offset }
+        if index > 0 {
+            const code = rune.Code
+            if code == 10 && before == 10 { paragraph = after }
+            if code == 10 && before != 10 { line = after }
+            if isSpace(code) && endsSentence(before) { sentence = after }
+            if endsSentence(code) && code >= 12288 { sentence = after }
+            if isSpace(code) { space = after }
+        }
+        before = rune.Code
+        index += 1
+    }
+    const floor = limit / 3
+    if paragraph.characters > floor return paragraph
+    if line.characters > floor return line
+    if sentence.characters > floor return sentence
+    if space.characters > 0 return space
+    mark { characters = index offset = offset }
+}
+
+/// Splits a text into pieces of at most limit characters that join back to the same text.
+fn SplitText(value String, limit i32) texts.List {
+    var pieces = texts.NewList()
+    var left = Characters(value)
+    if limit <= 0 || left <= limit {
+        pieces.Append(text.Copy(value))
+        return pieces
+    }
+    var start u64 = 0
+    const size = text.ByteLen(value)
+    while start < size {
+        if left <= limit {
+            pieces.Append(texts.Slice(value, start, size))
+            break
+        }
+        const cut = cutPoint(value, start, limit)
+        pieces.Append(texts.Slice(value, start, cut.offset))
+        start = cut.offset
+        left -= cut.characters
+    }
+    pieces
+}
+
+fn hasLetters(value String) bool {
+    var offset u64 = 0
+    while offset < text.ByteLen(value) {
+        const rune = texts.RuneAt(value, offset)
+        if rune.Width == 0 return false
+        const code = u32.From(rune.Code) else { 0 }
+        if gio.UnicharIsAlpha(code) return true
+        offset += rune.Width
+    }
+    false
+}
+
+/// Adds a piece, joined to the last one when both are of the same kind.
+fn pushSegment(&list col.Vec<Segment>, value String, translatable bool) void {
+    if value == "" return
+    const last = list.Len() - 1
+    if last >= 0 {
+        var same = false
+        list.Edit(last, fn(&held Segment) void capture(value, translatable, &same) {
+            if held.Translatable != translatable return
+            held.Text += value
+            same = true
+        })
+        if same return
+    }
+    list.Push(newSegment(value, translatable))
+}
+
+fn tidySegments(raw col.Vec<Segment>) col.Vec<Segment> {
+    var merged = col.NewVec<Segment>()
+    raw.Each(fn(index i32, held Segment) void capture(&merged) {
+        discard index
+        pushSegment(&merged, held.Text, held.Translatable && hasLetters(held.Text))
+    })
+    merged
+}
+
+/// Finds the bracket that closes the one at a place, or gives -1.
+fn matchBracket(value String, open i64, left u64, right u64) i64 {
+    var depth = 0
+    var index = open
+    while index < lengthOf(value) {
+        const unit = at(value, index)
+        if unit == 92 {
+            index += 2
+            continue
+        }
+        if unit == left { depth += 1 }
+        if unit == right && unit != left {
+            depth -= 1
+            if depth == 0 return index
+        }
+        index += 1
+    }
+    -1
+}
+
+fn isWhite(unit u64) bool { isSpace(unit) || unit == 11 || unit == 12 }
+
+fn endsAddress(unit u64) bool {
+    unit == 46 || unit == 44 || unit == 59 || unit == 58 || unit == 33 || unit == 63 || unit == 41 || unit == 39
+}
+
+fn urlEnd(value String, from i64) i64 {
+    var index = from
+    while index < lengthOf(value) {
+        const unit = at(value, index)
+        if isWhite(unit) || unit == 60 || unit == 62 || unit == 34 break
+        index += 1
+    }
+    while index > from && endsAddress(at(value, index - 1)) { index -= 1 }
+    index
+}
+
+fn isPlainAlphanumeric(unit u64) bool { unit >= 48 && unit <= 57 || unit >= 65 && unit <= 90 || unit >= 97 && unit <= 122 }
+
+fn startsUrl(value String, index i64) bool {
+    const left = lengthOf(value) - index
+    const rest = texts.Lower(asciiPart(value, index, index + (if left < 8 { left } else { 8 })))
+    if !text.StartsWith(rest, "http://") && !text.StartsWith(rest, "https://") return false
+    index == 0 || !isPlainAlphanumeric(at(value, index - 1))
+}
+
+/// Copies the plain letters of a part of a text, stopping at the first byte of another character.
+fn asciiPart(value String, from i64, until i64) String {
+    var end = from
+    while end < until && at(value, end) < 128 { end += 1 }
+    part(value, from, end)
+}
+
+fn repeated(piece String, count i64) String {
+    var out = ""
+    var left = count
+    while left > 0 {
+        out += piece
+        left -= 1
+    }
+    out
+}
+
+fn sameRun(value String, from i64) i64 {
+    const unit = at(value, from)
+    var end = from
+    while end < lengthOf(value) && at(value, end) == unit { end += 1 }
+    end - from
+}
+
+fn findFrom(value String, wanted String, from i64) i64 {
+    if from > lengthOf(value) return -1
+    const found = text.Find(part(value, from, lengthOf(value)), wanted) else { return -1 }
+    const place = i64.From(found) else { return -1 }
+    from + place
+}
+
+/// Finds the end of code, a tag or an address that starts at a place, or gives -1.
+fn fixedEnd(value String, index i64) i64 {
+    const unit = at(value, index)
+    if unit == 96 {
+        const run = sameRun(value, index)
+        const close = findFrom(value, repeated("`", run), index + run)
+        if close > 0 return close + run
+        return -1
+    }
+    if unit == 60 {
+        const close = byteFrom(value, 62, index)
+        if close <= index + 1 return -1
+        const inner = part(value, index + 1, close)
+        if !text.Contains(inner, " ") || text.StartsWith(inner, "/") || text.StartsWith(inner, "!") || text.Contains(inner, "=") return close + 1
+        return -1
+    }
+    if (unit == 104 || unit == 72) && startsUrl(value, index) return urlEnd(value, index)
+    -1
+}
+
+/// A link or a picture: where its words start and end, and where it ends.
+struct linkParts {
+    open i64
+    close i64
+    end i64
+}
+
+fn linkAt(value String, index i64) Option<linkParts> {
+    const unit = at(value, index)
+    const picture = unit == 33 && at(value, index + 1) == 91 && index + 1 < lengthOf(value)
+    if !picture && unit != 91 return .None
+    const open = if picture { index + 1 } else { index }
+    const close = matchBracket(value, open, 91, 93)
+    if close <= open || close + 1 >= lengthOf(value) return .None
+    const left = at(value, close + 1)
+    if left != 40 && left != 91 return .None
+    const right u64 = if left == 40 { 41 } else { 93 }
+    const end = matchBracket(value, close + 1, left, right)
+    if end <= close return .None
+    .Some(linkParts { open = open close = close end = end + 1 })
+}
+
+/// Reads a line of Markdown: words, code, tags, addresses and links.
+fn ReadInline(value String, &list col.Vec<Segment>) void {
+    const size = lengthOf(value)
+    var from i64 = 0
+    var index i64 = 0
+    while index < size {
+        if at(value, index) == 92 && index + 1 < size {
+            index += 2
+            continue
+        }
+        const end = fixedEnd(value, index)
+        if end >= 0 {
+            pushSegment(&list, part(value, from, index), true)
+            pushSegment(&list, part(value, index, end), false)
+            index = end
+            from = index
+            continue
+        }
+        match linkAt(value, index) {
+            Some(link): {
+                pushSegment(&list, part(value, from, index), true)
+                pushSegment(&list, part(value, index, link.open + 1), false)
+                ReadInline(part(value, link.open + 1, link.close), &list)
+                pushSegment(&list, part(value, link.close, link.end), false)
+                index = link.end
+                from = index
+            }
+            None: { index += 1 }
+        }
+    }
+    pushSegment(&list, part(value, from, size), true)
+}
+
+/// The marks that open or close a block of code at the start of a line, or nothing.
+fn fenceOf(stripped String) String {
+    if !text.StartsWith(stripped, "```") && !text.StartsWith(stripped, "~~~") return ""
+    part(stripped, 0, sameRun(stripped, 0))
+}
+
+fn indentOf(line String) i32 {
+    var width = 0
+    var index i64 = 0
+    while index < lengthOf(line) {
+        const unit = at(line, index)
+        if unit != 32 && unit != 9 break
+        width += if unit == 9 { 4 } else { 1 }
+        index += 1
+    }
+    width
+}
+
+fn onlyBytes(value String, allowed String) bool {
+    if value == "" return false
+    var index i64 = 0
+    while index < lengthOf(value) {
+        if byteFrom(allowed, at(value, index), 0) < 0 return false
+        index += 1
+    }
+    true
+}
+
+fn isRule(stripped String) bool {
+    const compact = texts.Replace(stripped, " ", "")
+    if lengthOf(compact) < 3 return false
+    onlyBytes(compact, "-") || onlyBytes(compact, "*") || onlyBytes(compact, "_") || onlyBytes(compact, "=")
+}
+
+fn isTableSeparator(stripped String) bool {
+    text.Contains(stripped, "-") && onlyBytes(texts.Replace(stripped, " ", ""), "|-:")
+}
+
+fn isReference(stripped String) bool {
+    if !text.StartsWith(stripped, "[") return false
+    const close = text.Find(stripped, "]:") else { return false }
+    close > 1
+}
+
+/// Gives where the words after the mark of a list start, or -1.
+fn listMarker(value String, from i64) i64 {
+    const size = lengthOf(value)
+    if from >= size return -1
+    const unit = at(value, from)
+    if (unit == 45 || unit == 42 || unit == 43) && from + 1 < size && at(value, from + 1) == 32 return from + 2
+    var index = from
+    while index < size && at(value, index) >= 48 && at(value, index) <= 57 { index += 1 }
+    if index == from || index - from > 9 || index + 1 >= size return -1
+    const mark = at(value, index)
+    if (mark == 46 || mark == 41) && at(value, index + 1) == 32 return index + 2
+    -1
+}
+
+/// What stands before the words of a line.
+struct linePrefix {
+    length i64
+    list bool
+}
+
+fn afterSpaces(value String, from i64) i64 {
+    var index = from
+    while index < lengthOf(value) && at(value, index) == 32 { index += 1 }
+    index
+}
+
+fn isCheckMark(line String, index i64) bool {
+    if index + 3 > lengthOf(line) || at(line, index) != 91 || at(line, index + 2) != 93 return false
+    const unit = at(line, index + 1)
+    unit == 32 || unit == 120 || unit == 88
+}
+
+fn structurePrefix(line String) linePrefix {
+    const size = lengthOf(line)
+    var index i64 = 0
+    while index < size && (at(line, index) == 32 || at(line, index) == 9) { index += 1 }
+    while index < size && at(line, index) == 62 { index = afterSpaces(line, index + 1) }
+    if index < size && at(line, index) == 35 {
+        const head = index + sameRun(line, index)
+        if head - index <= 6 && (head == size || at(line, head) == 32) return linePrefix { length = afterSpaces(line, head) list = false }
+    }
+    const after = listMarker(line, index)
+    if after <= 0 return linePrefix { length = index list = false }
+    index = afterSpaces(line, after)
+    if isCheckMark(line, index) { index = afterSpaces(line, index + 3) }
+    linePrefix { length = index list = true }
+}
+
+fn readTableRow(body String, &list col.Vec<Segment>) void {
+    const size = lengthOf(body)
+    var from i64 = 0
+    var index i64 = 0
+    while index < size {
+        const unit = at(body, index)
+        if unit == 92 && index + 1 < size {
+            index += 2
+            continue
+        }
+        if unit == 124 {
+            ReadInline(part(body, from, index), &list)
+            pushSegment(&list, "|", false)
+            from = index + 1
+        }
+        index += 1
+    }
+    ReadInline(part(body, from, size), &list)
+}
+
+/// Splits a document into lines that keep their ends.
+fn linesOf(document String) texts.List {
+    var lines = texts.NewList()
+    const size = lengthOf(document)
+    var start i64 = 0
+    while start < size {
+        const end = byteFrom(document, 10, start)
+        if end < 0 {
+            lines.Append(part(document, start, size))
+            break
+        }
+        lines.Append(part(document, start, end + 1))
+        start = end + 1
+    }
+    lines
+}
+
+/// Skips the settings written between lines of dashes at the start of a document.
+fn readFrontMatter(lines texts.List, &list col.Vec<Segment>) i32 {
+    if lines.Len() == 0 || texts.Trim(lines.At(0)) != "---" return 0
+    var index = 1
+    while index < lines.Len() {
+        const stripped = texts.Trim(lines.At(index))
+        if stripped == "---" || stripped == "..." {
+            var held = ""
+            var line = 0
+            while line <= index {
+                held += lines.At(line)
+                line += 1
+            }
+            pushSegment(&list, held, false)
+            return index + 1
+        }
+        index += 1
+    }
+    0
+}
+
+/// Where the reading of a Markdown document is.
+struct markdownState {
+    blank bool
+    code bool
+    list bool
+    fenced bool
+    fence String
+}
+
+fn staysAsItIs(stripped String) bool {
+    isRule(stripped) || isTableSeparator(stripped) || isReference(stripped) || (text.StartsWith(stripped, "<") && text.EndsWith(stripped, ">"))
+}
+
+/// Reads a line outside of blocks of code.
+fn readMarkdownLine(line String, next String, &state markdownState, &list col.Vec<Segment>) void {
+    var body = if text.EndsWith(line, "\n") { part(line, 0, lengthOf(line) - 1) } else { text.Copy(line) }
+    var ending = part(line, lengthOf(body), lengthOf(line))
+    if text.EndsWith(body, "\r") {
+        body = part(body, 0, lengthOf(body) - 1)
+        ending = "\r" + ending
+    }
+    const stripped = texts.Trim(body)
+    const fence = fenceOf(stripped)
+    if state.fenced {
+        pushSegment(&list, line, false)
+        if fence != "" && text.StartsWith(fence, state.fence) && texts.Trim(texts.Replace(stripped, fence, "")) == "" { state.fenced = false }
+        return
+    }
+    if fence != "" && indentOf(body) < 4 {
+        state.fenced = true
+        state.fence = fence
+        pushSegment(&list, line, false)
+        return
+    }
+    if stripped == "" {
+        pushSegment(&list, line, false)
+        state.blank = true
+        return
+    }
+    const inCode = state.code && list.Len() > 0 && !col.At(list, list.Len() - 1).Translatable
+    const indented = indentOf(body) >= 4 && !state.list && (state.blank || inCode)
+    state.code = indented
+    if indented || staysAsItIs(stripped) {
+        pushSegment(&list, line, false)
+        state.blank = false
+        return
+    }
+    const prefix = structurePrefix(body)
+    if prefix.list { state.list = true }
+    if !prefix.list && indentOf(body) == 0 && state.blank { state.list = false }
+    pushSegment(&list, part(body, 0, prefix.length), false)
+    const rest = part(body, prefix.length, lengthOf(body))
+    if text.StartsWith(texts.Trim(rest), "|") || (text.Contains(rest, "|") && next != "" && isTableSeparator(texts.Trim(next))) {
+        readTableRow(rest, &list)
+    } else {
+        ReadInline(rest, &list)
+    }
+    pushSegment(&list, ending, false)
+    state.blank = false
+}
+
+/// Splits a Markdown document into words to translate and marks that stay.
+fn ReadMarkdown(document String) col.Vec<Segment> {
+    var list = col.NewVec<Segment>()
+    const lines = linesOf(document)
+    var state = markdownState { blank = true code = false list = false fenced = false fence = "" }
+    var index = readFrontMatter(lines, &list)
+    while index < lines.Len() {
+        const next = if index + 1 < lines.Len() { lines.At(index + 1) } else { "" }
+        readMarkdownLine(lines.At(index), next, &state, &list)
+        index += 1
+    }
+    tidySegments(list)
+}
+
+fn withoutEnd(value String) String {
+    var end = lengthOf(value)
+    while end > 0 && isWhite(at(value, end - 1)) { end -= 1 }
+    part(value, 0, end)
+}
+
+fn pushParagraph(value String, &list col.Vec<Segment>) void {
+    const core = withoutEnd(value)
+    pushSegment(&list, core, true)
+    pushSegment(&list, part(value, lengthOf(core), lengthOf(value)), false)
+}
+
+/// Splits a plain text into paragraphs.
+fn ReadPlain(document String) col.Vec<Segment> {
+    var list = col.NewVec<Segment>()
+    const lines = linesOf(document)
+    var paragraph = ""
+    var index = 0
+    while index < lines.Len() {
+        const line = lines.At(index)
+        index += 1
+        if texts.Trim(line) != "" {
+            paragraph += line
+            continue
+        }
+        pushParagraph(paragraph, &list)
+        paragraph = ""
+        pushSegment(&list, line, false)
+    }
+    pushParagraph(paragraph, &list)
+    tidySegments(list)
+}
+
+fn IsMarkdown(name String) bool {
+    const lower = gio.Utf8Strdown(name)
+    text.EndsWith(lower, ".md") || text.EndsWith(lower, ".markdown") || text.EndsWith(lower, ".mdown") || text.EndsWith(lower, ".mkd")
+}
+
+/// A piece of a segment that fits in a request, with the space around it.
+struct jobUnit implements col.Cloner<jobUnit> {
+    segment i32
+    lead String
+    core String
+    trail String
+    finished bool
+    result String
+
+    fn Clone(self) jobUnit {
+        jobUnit {
+            segment = self.segment lead = text.Copy(self.lead) core = text.Copy(self.core) trail = text.Copy(self.trail)
+            finished = self.finished result = text.Copy(self.result)
+        }
+    }
+}
+
+/// Units sent together, from the first to the last.
+struct jobRequest implements col.Cloner<jobRequest> {
+    units col.Vec<i32>
+
+    fn Clone(self) jobRequest { jobRequest { units = col.CloneInts(self.units) } }
+}
+
+struct jobState {
+    segments col.Vec<Segment>
+    units col.Vec<jobUnit>
+    requests col.Vec<jobRequest>
+    total i32
+    done i32
+    detected String
+    cancelled bool
+    progress Option<fn() void>
+}
+
+@threadlocal
+var jobs col.Map<jobState> = col.NewMap<jobState>()
+
+@threadlocal
+var lastJob i32 = 0
+
+fn maximumBatch() i32 { 40 }
+
+fn unitsOf(segments col.Vec<Segment>, limit i32) col.Vec<jobUnit> {
+    var units = col.NewVec<jobUnit>()
+    segments.Each(fn(index i32, segment Segment) void capture(&units, limit) {
+        if !segment.Translatable return
+        const pieces = SplitText(segment.Text, limit)
+        var at = 0
+        while at < pieces.Len() {
+            units.Push(unitOf(index, pieces.At(at)))
+            at += 1
+        }
+    })
+    units
+}
+
+fn unitOf(segment i32, piece String) jobUnit {
+    const core = texts.Trim(piece)
+    if core == "" return jobUnit { segment = segment lead = text.Copy(piece) core = "" trail = "" finished = true result = "" }
+    const lead = findFrom(piece, core, 0)
+    jobUnit {
+        segment = segment lead = part(piece, 0, lead) core = text.Copy(core)
+        trail = part(piece, lead + lengthOf(core), lengthOf(piece)) finished = false result = ""
+    }
+}
+
+fn oneUnit(index i32) jobRequest {
+    var units = col.NewVec<i32>()
+    units.Push(index)
+    jobRequest { units = units }
+}
+
+/// Puts short units together, one per line, up to the limit of a request.
+fn requestsOf(units col.Vec<jobUnit>, limit i32) col.Vec<jobRequest> {
+    var requests = col.NewVec<jobRequest>()
+    var batch = col.NewVec<i32>()
+    var size = 0
+    var index = 0
+    while index < units.Len() {
+        const unit = col.At(units, index)
+        const place = index
+        index += 1
+        if unit.core == "" continue
+        const length = Characters(unit.core)
+        const alone = text.Contains(unit.core, "\n")
+        if batch.Len() > 0 && (alone || size + 1 + length > limit || batch.Len() >= maximumBatch()) {
+            requests.Push(jobRequest { units = col.CloneInts(batch) })
+            batch.Clear()
+        }
+        if alone {
+            requests.Push(oneUnit(place))
+            continue
+        }
+        size = if batch.Len() == 0 { length } else { size + 1 + length }
+        batch.Push(place)
+    }
+    if batch.Len() > 0 { requests.Push(jobRequest { units = batch }) }
+    requests
+}
+
+/// The translation of a document, a request at a time.
+struct DocumentJob {
+    key String
+
+    fn Clone(self) DocumentJob { DocumentJob { key = text.Copy(self.key) } }
+
+    fn read(self, $look fn(jobState) i32) i32 {
+        jobs.With(fn(all col.Map<jobState>) i32 capture(self, $look) {
+            var found = 0
+            discard all.Visit(self.key, fn(state jobState) void capture(&found, $look) { found = look(state) })
+            found
+        })
+    }
+
+    fn change(self, $act fn(&jobState) void) void {
+        jobs.Edit(fn(&all col.Map<jobState>) void capture(self, $act) { discard all.Edit(self.key, $act) })
+    }
+
+    fn Total(self) i32 { self.read(fn(state jobState) i32 { state.total }) }
+
+    fn Done(self) i32 { self.read(fn(state jobState) i32 { state.done }) }
+
+    fn RequestCount(self) i32 { self.read(fn(state jobState) i32 { state.requests.Len() }) }
+
+    /// The language found by the service, or nothing.
+    fn Detected(self) String {
+        var found = ""
+        jobs.With(fn(all col.Map<jobState>) void capture(self, &found) {
+            discard all.Visit(self.key, fn(state jobState) void capture(&found) { found = text.Copy(state.detected) })
+        })
+        found
+    }
+
+    fn Finished(self) bool {
+        self.read(fn(state jobState) i32 {
+            var waiting = 0
+            state.units.Each(fn(index i32, unit jobUnit) void capture(&waiting) {
+                discard index
+                if !unit.finished { waiting += 1 }
+            })
+            waiting
+        }) == 0
+    }
+
+    /// The characters of the longest request.
+    fn MaxRequestChars(self) i32 {
+        self.read(fn(state jobState) i32 {
+            var longest = 0
+            state.requests.Each(fn(index i32, request jobRequest) void capture(state, &longest) {
+                discard index
+                const size = Characters(requestText(state, request))
+                if size > longest { longest = size }
+            })
+            longest
+        })
+    }
+
+    fn OnProgress(self, $handler fn() void) void {
+        var pending Option<fn() void> = .Some($handler)
+        self.change(fn(&state jobState) void capture(&pending) { state.progress = replace pending with .None })
+    }
+
+    fn tellProgress(self) void {
+        const told = jobs.Edit(fn(&all col.Map<jobState>) Option<fn() void> capture(self) {
+            var handler Option<fn() void> = .None
+            discard all.Edit(self.key, fn(&state jobState) void capture(&handler) { handler = replace state.progress with .None })
+            handler
+        }) else { return }
+        told()
+        self.OnProgress($told)
+    }
+
+    /// Stops after the request that is on its way.
+    fn Cancel(self) void { self.change(fn(&state jobState) void { state.cancelled = true }) }
+
+    fn cancelled(self) bool { self.read(fn(state jobState) i32 { if state.cancelled { 1 } else { 0 } }) != 0 }
+
+    /// Forgets the document.
+    fn Close(self) void { jobs.Edit(fn(&all col.Map<jobState>) void capture(self) { discard all.Remove(self.key) }) }
+
+    /// Translates what is not translated yet with a service.
+    fn Run(self, backend Backend, source String, target String, $done fn($Result<void, TranslateProblem>) void) void {
+        const from = text.Copy(source)
+        const to = text.Copy(target)
+        const chosen = backend.Clone()
+        self.RunWith(fn(value String, $ready fn($Result<Translation, TranslateProblem>) void) void capture($chosen, $from, $to) {
+            chosen.Translate(value, from, to, $ready)
+        }, $done)
+    }
+
+    /// Translates what is not translated yet with a function.
+    fn RunWith(self, translate fn(String, $fn($Result<Translation, TranslateProblem>) void) void, $done fn($Result<void, TranslateProblem>) void) void {
+        self.change(fn(&state jobState) void {
+            state.done = 0
+            state.cancelled = false
+        })
+        runRequest(self.Clone(), 0, translate, $done)
+    }
+
+    /// Joins the document back together.
+    fn Assemble(self) String {
+        var out = ""
+        jobs.With(fn(all col.Map<jobState>) void capture(self, &out) {
+            discard all.Visit(self.key, fn(state jobState) void capture(&out) { out = assembled(state) })
+        })
+        out
+    }
+}
+
+fn requestText(state jobState, request jobRequest) String {
+    var lines = texts.NewList()
+    var index = 0
+    while index < request.units.Len() {
+        lines.Append(text.Copy(col.At(state.units, col.IntAt(request.units, index)).core))
+        index += 1
+    }
+    texts.Join(lines, "\n")
+}
+
+fn assembled(state jobState) String {
+    var results = texts.NewList()
+    state.segments.Each(fn(index i32, segment Segment) void capture(&results) {
+        discard index
+        results.Append(if segment.Translatable { "" } else { text.Copy(segment.Text) })
+    })
+    state.units.Each(fn(index i32, unit jobUnit) void capture(&results) {
+        discard index
+        const words = if unit.finished { text.Copy(unit.result) } else { text.Copy(unit.core) }
+        results.Set(unit.segment, results.At(unit.segment) + unit.lead + words + unit.trail)
+    })
+    texts.Join(results, "")
+}
+
+fn NewDocumentJob(segments col.Vec<Segment>, limit i32) DocumentJob {
+    const id = lastJob.Edit(fn(&held i32) i32 {
+        const next = held + 1
+        held = next
+        next
+    })
+    const units = unitsOf(segments, limit)
+    const requests = requestsOf(units, limit)
+    const total = requests.Len()
+    const kept = col.CloneVec(segments)
+    const key = Number(id)
+    jobs.Edit(fn(&all col.Map<jobState>) void capture(key, $kept, $units, $requests, total) {
+        all.Set(key, jobState {
+            segments = $kept units = $units requests = $requests total = total done = 0 detected = "" cancelled = false progress = .None
+        })
+    })
+    DocumentJob { key = key }
+}
+
+/// A request that waits for its answer.
+struct waitingRequest {
+    units col.Vec<i32>
+    words String
+    pending bool
+}
+
+fn requestAt(job DocumentJob, index i32) Option<waitingRequest> {
+    var found Option<waitingRequest> = .None
+    jobs.With(fn(all col.Map<jobState>) void capture(job, index, &found) {
+        discard all.Visit(job.key, fn(state jobState) void capture(index, &found) {
+            if index >= state.requests.Len() return
+            const request = col.At(state.requests, index)
+            var pending = false
+            var at = 0
+            while at < request.units.Len() {
+                if !col.At(state.units, col.IntAt(request.units, at)).finished { pending = true }
+                at += 1
+            }
+            found = .Some(waitingRequest { units = col.CloneInts(request.units) words = requestText(state, request) pending = pending })
+        })
+    })
+    found
+}
+
+fn cancelledProblem() TranslateProblem { NewProblem(.Cancelled, "") }
+
+fn finishUnit(job DocumentJob, unit i32, result String) void {
+    const words = texts.Trim(result)
+    job.change(fn(&state jobState) void capture(unit, $words) {
+        state.units.Edit(unit, fn(&held jobUnit) void capture(words) {
+            held.finished = true
+            held.result = text.Copy(words)
+        })
+    })
+}
+
+fn countDone(job DocumentJob, count i32) void { job.change(fn(&state jobState) void capture(count) { state.done += count }) }
+
+fn runRequest(job DocumentJob, index i32, translate fn(String, $fn($Result<Translation, TranslateProblem>) void) void, $done fn($Result<void, TranslateProblem>) void) void {
+    const request = requestAt(job, index) else {
+        done(.Ok)
+        return
+    }
+    if !request.pending {
+        countDone(job, 1)
+        runRequest(job, index + 1, translate, $done)
+        return
+    }
+    const kept = job.Clone()
+    const units = col.CloneInts(request.units)
+    translate(request.words, fn($result Result<Translation, TranslateProblem>) void capture($done, $kept, $units, translate, index) {
+        const answer = result else problem {
+            done(.Err($problem))
+            return
+        }
+        if kept.cancelled() {
+            done(.Err(cancelledProblem()))
+            return
+        }
+        noteDetected(kept, answer.Detected)
+        const parts = answerParts(answer.Text, units.Len())
+        if parts.Len() != units.Len() {
+            const missing = units.Len() - 1
+            kept.change(fn(&state jobState) void capture(missing) { state.total += missing })
+            kept.tellProgress()
+            runUnits(kept, $units, 0, index, translate, $done)
+            return
+        }
+        var at = 0
+        while at < units.Len() {
+            finishUnit(kept, col.IntAt(units, at), parts.At(at))
+            at += 1
+        }
+        countDone(kept, 1)
+        kept.tellProgress()
+        runRequest(kept, index + 1, translate, $done)
+    })
+}
+
+fn noteDetected(job DocumentJob, detected String) void {
+    if detected == "" return
+    const found = text.Copy(detected)
+    job.change(fn(&state jobState) void capture($found) { if state.detected == "" { state.detected = text.Copy(found) } })
+}
+
+/// Splits the answer to units sent together back into lines.
+fn answerParts(value String, count i32) texts.List {
+    var parts = texts.NewList()
+    if count == 1 {
+        parts.Append(text.Copy(value))
+        return parts
+    }
+    const lines = texts.Split(texts.Trim(value), 10)
+    var index = 0
+    while index < lines.Len() {
+        if texts.Trim(lines.At(index)) != "" { parts.Append(lines.At(index)) }
+        index += 1
+    }
+    parts
+}
+
+/// Sends the units of a request one at a time, when their lines came back mixed.
+fn runUnits(job DocumentJob, $units col.Vec<i32>, at i32, index i32, translate fn(String, $fn($Result<Translation, TranslateProblem>) void) void, $done fn($Result<void, TranslateProblem>) void) void {
+    if at >= units.Len() {
+        runRequest(job, index + 1, translate, $done)
+        return
+    }
+    const unit = col.IntAt(units, at)
+    var words = ""
+    jobs.With(fn(all col.Map<jobState>) void capture(job, unit, &words) {
+        discard all.Visit(job.key, fn(state jobState) void capture(unit, &words) { words = text.Copy(col.At(state.units, unit).core) })
+    })
+    const kept = job.Clone()
+    translate(words, fn($result Result<Translation, TranslateProblem>) void capture($done, $kept, $units, translate, at, index, unit) {
+        const answer = result else problem {
+            done(.Err($problem))
+            return
+        }
+        if kept.cancelled() {
+            done(.Err(cancelledProblem()))
+            return
+        }
+        finishUnit(kept, unit, answer.Text)
+        countDone(kept, 1)
+        kept.tellProgress()
+        runUnits(kept, $units, at + 1, index, translate, $done)
+    })
+}
+
+/// The characters of Windows-1252 from 128 to 159; zero where there is none.
+fn windowsCharacter(unit u64) u64 {
+    const codes [32]u64 = [
+        8364, 0, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 0, 381, 0,
+        0, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 0, 382, 376
+    ]
+    const place = usize.From(unit - 128) else { return 0 }
+    codes[place]
+}
+
+fn decodeWindows(data bytes.Bytes) Option<String> {
+    const size = data.Len() else { return .None }
+    const out = text.NewBuilder()
+    var index u64 = 0
+    while index < size {
+        const unit = data.At(index) else { return .None }
+        const code = if unit >= 128 && unit < 160 { windowsCharacter(unit) } else { unit }
+        if code == 0 && unit != 0 return .None
+        discard out.WriteCodePoint(code)
+        index += 1
+    }
+    const written = out.Finish() else { return .None }
+    .Some(written)
+}
+
+/// Reads the text of a file, in UTF-8 or in the old Windows encoding.
+fn DecodeDocument(data bytes.Bytes) String {
+    const size = data.Len() else { 0 }
+    if gio.Utf8ValidateBytes(data, 0, size) {
+        const words = texts.Lossy(data)
+        if texts.RuneAt(words, 0).Code == 65279 return texts.Slice(words, 3, text.ByteLen(words))
+        return words
+    }
+    const words = decodeWindows(data) else { return texts.MadeValid(data) }
+    words
+}

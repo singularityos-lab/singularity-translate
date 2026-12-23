@@ -1,0 +1,544 @@
+package singularity.translate
+
+import sinty
+import sinty.collections as col
+import sinty.json as json
+import sinty.keychain as keychain
+import sit.gio as gio
+import std.bytes
+import std.json as tree
+import std.text
+import texts
+
+@threadlocal
+var unsaved col.Map<String> = col.NewMap<String>()
+
+/// The settings of Translate. Without the installed schema the choices last as long as the program.
+struct Config {
+    settings Option<gio.Settings>
+
+    fn Clone(self) Config { OpenConfig() }
+
+    fn textOf(self, key String, fallback String) String {
+        match self.settings {
+            Some(settings): settings.GetString(key)
+            None: unsavedText(key, fallback)
+        }
+    }
+
+    fn setText(self, key String, value String) void {
+        match self.settings {
+            Some(settings): { discard settings.SetString(key, value) }
+            None: { unsaved.Edit(fn(&all col.Map<String>) void capture(key, value) { all.Set(key, text.Copy(value)) }) }
+        }
+    }
+
+    fn flagOf(self, key String) bool {
+        match self.settings {
+            Some(settings): settings.GetBoolean(key)
+            None: unsavedText(key, "true") == "true"
+        }
+    }
+
+    fn setFlag(self, key String, value bool) void {
+        match self.settings {
+            Some(settings): { discard settings.SetBoolean(key, value) }
+            None: { self.setText(key, if value { "true" } else { "false" }) }
+        }
+    }
+
+    fn Backend(self) String { self.textOf("backend", "libretranslate") }
+
+    fn SetBackend(self, value String) void {
+        self.setText("backend", if value == "lingva" || value == "mymemory" { text.Copy(value) } else { "libretranslate" })
+    }
+
+    fn LibreInstance(self) String {
+        const chosen = NormalizeInstance(self.textOf("libre-instance", LibreDefaultInstance()))
+        if chosen != "" return chosen
+        LibreDefaultInstance()
+    }
+
+    fn SetLibreInstance(self, value String) void { self.setText("libre-instance", value) }
+
+    fn LingvaInstance(self) String {
+        const chosen = NormalizeInstance(self.textOf("lingva-instance", LingvaDefaultInstance()))
+        if chosen != "" return chosen
+        LingvaDefaultInstance()
+    }
+
+    fn SetLingvaInstance(self, value String) void { self.setText("lingva-instance", value) }
+
+    fn Source(self) String { self.textOf("source", "auto") }
+
+    fn SetSource(self, value String) void { self.setText("source", value) }
+
+    fn Target(self) String {
+        const chosen = self.textOf("target", "")
+        if chosen != "" return chosen
+        const system = SystemLanguage()
+        if system == "en" return "es"
+        system
+    }
+
+    fn SetTarget(self, value String) void { self.setText("target", value) }
+
+    fn Fallback(self) bool { self.flagOf("fallback") }
+
+    fn SetFallback(self, value bool) void { self.setFlag("fallback", value) }
+
+    fn Live(self) bool { self.flagOf("live") }
+
+    fn SetLive(self, value bool) void { self.setFlag("live", value) }
+
+    fn KeepHistory(self) bool { self.flagOf("keep-history") }
+
+    fn SetKeepHistory(self, value bool) void { self.setFlag("keep-history", value) }
+
+    /// Tells the key of every setting that changes, also from the Settings app.
+    fn OnChanged(self, $handler fn(String) void) void {
+        match self.settings {
+            Some(settings): { discard sinty.OnSettingsChanged(settings, $handler) }
+            None: {}
+        }
+    }
+
+    fn InstanceFor(self, id String) String {
+        if id == "lingva" return self.LingvaInstance()
+        if id == "libretranslate" return self.LibreInstance()
+        ""
+    }
+
+    /// The service chosen in Settings, without its key.
+    fn ChosenBackend(self) Backend {
+        var chosen = NewBackend(self.Backend())
+        chosen.Instance = self.InstanceFor(chosen.Id)
+        chosen
+    }
+
+    /// Gives the chosen service with its key from the keyring.
+    fn ReadyBackend(self, $done fn($Backend) void) void {
+        const chosen = self.ChosenBackend()
+        if !chosen.isLibre() {
+            done($chosen)
+            return
+        }
+        const instance = text.Copy(chosen.Instance)
+        LookupKey(instance, fn(key String) void capture($done, $chosen) {
+            var ready = chosen.Clone()
+            ready.ApiKey = text.Copy(key)
+            done($ready)
+        })
+    }
+
+    fn migrate(self, path String) void {
+        if !sinty.FileExists(path) return
+        const source = sinty.TryReadTextFile(path) else { return }
+        const root = tree.Parse(source) else {
+            print("translate: the old settings could not be read")
+            return
+        }
+        match root {
+            Object(found): { self.take($found) }
+            _: {}
+        }
+        discard gio.Rename(path, path + ".migrated")
+    }
+
+    fn take(self, $values own tree.Object) void {
+        var held = values
+        self.SetBackend(json.TakeText(&held, "backend", "libretranslate"))
+        self.SetLibreInstance(json.TakeText(&held, "libre_instance", LibreDefaultInstance()))
+        self.SetLingvaInstance(json.TakeText(&held, "lingva_instance", LingvaDefaultInstance()))
+        self.SetSource(json.TakeText(&held, "source", "auto"))
+        self.SetTarget(json.TakeText(&held, "target", ""))
+        self.SetFallback(json.TakeBool(&held, "fallback", true))
+        self.SetLive(json.TakeBool(&held, "live", true))
+        self.SetKeepHistory(json.TakeBool(&held, "keep_history", true))
+        gio.SettingsSync()
+    }
+}
+
+fn unsavedText(key String, fallback String) String {
+    unsaved.With(fn(all col.Map<String>) String capture(key, fallback) {
+        if all.Has(key) { col.TextAt(all, key) } else { text.Copy(fallback) }
+    })
+}
+
+/// Opens the settings as they are.
+fn OpenConfig() Config { Config { settings = sinty.SafeSettings("dev.sinty.translate") } }
+
+/// Opens the settings and takes over the file of older versions.
+fn NewConfig() Config { NewConfigFrom(gio.BuildFilename3(gio.XdgUserConfigDir(), "singularity", "translate.json")) }
+
+fn NewConfigFrom(oldFile String) Config {
+    const config = OpenConfig()
+    config.migrate(oldFile)
+    config
+}
+
+struct HistoryEntry implements col.Cloner<HistoryEntry> {
+    Source String
+    Target String
+    Text String
+    Translation String
+    Time i64
+
+    fn Clone(self) HistoryEntry { NewHistoryEntry(self.Source, self.Target, self.Text, self.Translation, self.Time) }
+
+    fn SameAs(self, other HistoryEntry) bool { self.isFor(other.Source, other.Target, other.Text) }
+
+    fn isFor(self, source String, target String, value String) bool {
+        text.Equal(self.Source, source) && text.Equal(self.Target, target) && text.Equal(self.Text, value)
+    }
+}
+
+fn NewHistoryEntry(source String, target String, value String, translation String, time i64) HistoryEntry {
+    HistoryEntry {
+        Source = text.Copy(source) Target = text.Copy(target) Text = text.Copy(value) Translation = text.Copy(translation) Time = time
+    }
+}
+
+struct entryState {
+    items col.Vec<HistoryEntry>
+    changed Option<fn() void>
+}
+
+@threadlocal
+var stores col.Map<entryState> = col.NewMap<entryState>()
+
+/// Translations kept in a file, the newest first.
+struct entryStore {
+    path String
+
+    fn copy(self) entryStore { entryStore { path = text.Copy(self.path) } }
+
+    fn items(self) col.Vec<HistoryEntry> {
+        var found = col.NewVec<HistoryEntry>()
+        stores.With(fn(all col.Map<entryState>) void capture(self, &found) {
+            discard all.Visit(self.path, fn(state entryState) void capture(&found) { found = col.CloneVec(state.items) })
+        })
+        found
+    }
+
+    fn change(self, $act fn(&col.Vec<HistoryEntry>) void) void {
+        stores.Edit(fn(&all col.Map<entryState>) void capture(self, $act) {
+            discard all.Edit(self.path, fn(&state entryState) void capture($act) { act(&state.items) })
+        })
+    }
+
+    fn load(self, sourceFallback String, limit i32) void {
+        const items = readEntries(self.path, sourceFallback, limit)
+        stores.Edit(fn(&all col.Map<entryState>) void capture(self, $items) {
+            if all.Has(self.path) {
+                discard all.Edit(self.path, fn(&state entryState) void capture($items) { state.items = items })
+                return
+            }
+            all.Set(self.path, entryState { items = $items changed = .None })
+        })
+    }
+
+    fn save(self) void {
+        var out = json.NewWriter(true)
+        out.BeginArray()
+        self.items().Each(fn(index i32, entry HistoryEntry) void capture(&out) {
+            discard index
+            out.BeginObject()
+            putText(&out, "source", entry.Source)
+            putText(&out, "target", entry.Target)
+            putText(&out, "text", entry.Text)
+            putText(&out, "translation", entry.Translation)
+            out.SetMemberName("time")
+            out.AddIntValue(entry.Time)
+            out.EndObject()
+        })
+        out.EndArray()
+        if !sinty.MakePrivateFolder(gio.PathDirname(self.path)) || !sinty.WritePrivateFile(self.path, out.Text()) {
+            print("translate: " + self.path + " could not be written")
+        }
+        self.tell()
+    }
+
+    fn onChanged(self, $handler fn() void) void {
+        var pending Option<fn() void> = .Some($handler)
+        stores.Edit(fn(&all col.Map<entryState>) void capture(self, &pending) {
+            discard all.Edit(self.path, fn(&state entryState) void capture(&pending) { state.changed = replace pending with .None })
+        })
+    }
+
+    fn tell(self) void {
+        var taken Option<fn() void> = .None
+        stores.Edit(fn(&all col.Map<entryState>) void capture(self, &taken) {
+            discard all.Edit(self.path, fn(&state entryState) void capture(&taken) { taken = replace state.changed with .None })
+        })
+        const told = replace taken with .None else { return }
+        told()
+        self.onChanged($told)
+    }
+
+    fn find(self, source String, target String, value String) Option<HistoryEntry> {
+        const items = self.items()
+        var index = 0
+        while index < items.Len() {
+            const entry = col.At(items, index)
+            if entry.isFor(source, target, value) return .Some(entry.Clone())
+            index += 1
+        }
+        .None
+    }
+
+    fn drop(self, entry HistoryEntry) bool {
+        const wanted = entry.Clone()
+        var dropped = false
+        self.change(fn(&items col.Vec<HistoryEntry>) void capture($wanted, &dropped) { dropped = dropEntry(&items, wanted) })
+        dropped
+    }
+}
+
+fn dropEntry(&items col.Vec<HistoryEntry>, wanted HistoryEntry) bool {
+    var index = 0
+    while index < items.Len() {
+        if col.At(items, index).SameAs(wanted) {
+            items.RemoveAt(index)
+            return true
+        }
+        index += 1
+    }
+    false
+}
+
+/// Reads kept translations; without a limit, repeated ones are left out.
+fn readEntries(path String, sourceFallback String, limit i32) col.Vec<HistoryEntry> {
+    var items = col.NewVec<HistoryEntry>()
+    const source = sinty.TryReadTextFile(path) else { return items }
+    const root = tree.Parse(source) else {
+        print("translate: " + path + " could not be read")
+        return items
+    }
+    var list = arrayOf($root)
+    while true {
+        const next = nextObject(&list) else { break }
+        var held = next
+        const entry = NewHistoryEntry(json.TakeText(&held, "source", sourceFallback), json.TakeText(&held, "target", ""),
+            json.TakeText(&held, "text", ""), json.TakeText(&held, "translation", ""), json.TakeInt(&held, "time", 0))
+        if entry.Text == "" || entry.Target == "" continue
+        if limit > 0 && items.Len() >= limit continue
+        if limit <= 0 && holdsEntry(items, entry) continue
+        items.Push(entry)
+    }
+    items
+}
+
+fn holdsEntry(items col.Vec<HistoryEntry>, wanted HistoryEntry) bool {
+    var index = 0
+    while index < items.Len() {
+        if col.At(items, index).SameAs(wanted) return true
+        index += 1
+    }
+    false
+}
+
+fn arrayOf($root tree.Value) own tree.Array {
+    match root {
+        Array(list): list
+        _: tree.NewArray()
+    }
+}
+
+fn HistoryMaximum() i32 { 50 }
+
+/// The recent translations.
+struct History {
+    kept entryStore
+
+    fn Clone(self) History { History { kept = self.kept.copy() } }
+
+    fn Items(self) col.Vec<HistoryEntry> { self.kept.items() }
+
+    fn OnChanged(self, $handler fn() void) void { self.kept.onChanged($handler) }
+
+    fn Add(self, entry HistoryEntry) void {
+        if texts.Trim(entry.Text) == "" || texts.Trim(entry.Translation) == "" return
+        const added = entry.Clone()
+        self.kept.change(fn(&items col.Vec<HistoryEntry>) void capture($added) {
+            discard dropEntry(&items, added)
+            if items.Len() > 0 && continues(added, col.At(items, 0)) { items.RemoveAt(0) }
+            items.Insert(0, added.Clone())
+            items.Truncate(HistoryMaximum())
+        })
+        self.kept.save()
+    }
+
+    fn Remove(self, entry HistoryEntry) void {
+        discard self.kept.drop(entry)
+        self.kept.save()
+    }
+
+    fn Clear(self) void {
+        self.kept.change(fn(&items col.Vec<HistoryEntry>) void { items.Clear() })
+        self.kept.save()
+    }
+}
+
+/// Tells that a text is the last one typed further within two minutes.
+fn continues(entry HistoryEntry, top HistoryEntry) bool {
+    text.Equal(top.Source, entry.Source) && text.Equal(top.Target, entry.Target) && text.StartsWith(entry.Text, top.Text)
+        && entry.Time - top.Time < 120
+}
+
+fn dataFile(name String) String { gio.BuildFilename3(gio.XdgUserDataDir(), "singularity-translate", name) }
+
+fn NewHistory() History { NewHistoryAt(dataFile("history.json")) }
+
+fn NewHistoryAt(path String) History {
+    const history = History { kept = entryStore { path = text.Copy(path) } }
+    history.kept.load("auto", HistoryMaximum())
+    history
+}
+
+/// The translations saved by the user.
+struct Phrasebook {
+    kept entryStore
+
+    fn Clone(self) Phrasebook { Phrasebook { kept = self.kept.copy() } }
+
+    fn Items(self) col.Vec<HistoryEntry> { self.kept.items() }
+
+    fn OnChanged(self, $handler fn() void) void { self.kept.onChanged($handler) }
+
+    fn Find(self, source String, target String, value String) Option<HistoryEntry> { self.kept.find(source, target, texts.Trim(value)) }
+
+    fn Add(self, source String, target String, value String, translation String, time i64) Option<HistoryEntry> {
+        const words = texts.Trim(value)
+        const meaning = texts.Trim(translation)
+        if words == "" || meaning == "" || target == "" return .None
+        const entry = NewHistoryEntry(source, target, words, meaning, time)
+        const added = entry.Clone()
+        self.kept.change(fn(&items col.Vec<HistoryEntry>) void capture($added) {
+            discard dropEntry(&items, added)
+            items.Insert(0, added.Clone())
+        })
+        self.kept.save()
+        .Some($entry)
+    }
+
+    fn Remove(self, entry HistoryEntry) void { if self.kept.drop(entry) { self.kept.save() } }
+
+    /// The phrases that hold every word of a query.
+    fn Search(self, query String) col.Vec<HistoryEntry> {
+        const words = texts.Split(gio.Utf8Casefold(query), 32)
+        var found = col.NewVec<HistoryEntry>()
+        self.Items().Each(fn(index i32, entry HistoryEntry) void capture(words, &found) {
+            discard index
+            const hay = gio.Utf8Casefold(entry.Text + "\n" + entry.Translation)
+            if holdsWords(hay, words) { found.Push(entry.Clone()) }
+        })
+        found
+    }
+
+    fn ToCsv(self, languages col.Vec<Language>) String {
+        const out = text.NewBuilder()
+        discard out.Write("Source Language,Target Language,Text,Translation,Saved\r\n")
+        self.Items().Each(fn(index i32, entry HistoryEntry) void capture(languages, out) {
+            discard index
+            discard out.Write(CsvField(LanguageName(languages, entry.Source)) + "," + CsvField(LanguageName(languages, entry.Target)) + ",")
+            discard out.Write(CsvField(entry.Text) + "," + CsvField(entry.Translation) + "," + CsvField(savedAt(entry.Time)) + "\r\n")
+        })
+        const written = out.Finish() else { return "" }
+        written
+    }
+}
+
+fn holdsWords(hay String, words texts.List) bool {
+    var index = 0
+    while index < words.Len() {
+        const word = words.At(index)
+        if word != "" && !text.Contains(hay, word) return false
+        index += 1
+    }
+    true
+}
+
+fn savedAt(time i64) String {
+    if time <= 0 return ""
+    const when = gio.NewDateTimeFromUnixUtc(time) else { return "" }
+    const shown = when.Format("%Y-%m-%d %H:%M") else { return "" }
+    shown
+}
+
+fn CsvField(value String) String {
+    if !text.Contains(value, ",") && !text.Contains(value, "\"") && !text.Contains(value, "\n") && !text.Contains(value, "\r") {
+        return text.Copy(value)
+    }
+    "\"" + texts.Replace(value, "\"", "\"\"") + "\""
+}
+
+fn NewPhrasebook() Phrasebook { NewPhrasebookAt(dataFile("phrasebook.json")) }
+
+fn NewPhrasebookAt(path String) Phrasebook {
+    const book = Phrasebook { kept = entryStore { path = text.Copy(path) } }
+    book.kept.load("", 0)
+    book
+}
+
+fn languageFile(backend String, instance String) String {
+    const key = part(gio.ComputeChecksumForString(.Sha1, backend + "|" + instance), 0, 12)
+    gio.BuildFilename3(gio.XdgUserCacheDir(), "singularity-translate", "languages-" + key + ".json")
+}
+
+/// The languages a service told the last time.
+fn LoadLanguages(backend String, instance String) Option<col.Vec<Language>> {
+    const source = sinty.TryReadTextFile(languageFile(backend, instance)) else { return .None }
+    match LibreParseLanguages(source) {
+        Ok(list): .Some($list)
+        Err(problem): {
+            discard problem
+            .None
+        }
+    }
+}
+
+fn SaveLanguages(backend String, instance String, list col.Vec<Language>) void {
+    var out = json.NewWriter(false)
+    out.BeginArray()
+    list.Each(fn(index i32, known Language) void capture(&out) {
+        discard index
+        out.BeginObject()
+        putText(&out, "code", known.Code)
+        putText(&out, "name", known.Name)
+        out.EndObject()
+    })
+    out.EndArray()
+    const path = languageFile(backend, instance)
+    discard sinty.MakePrivateFolder(gio.PathDirname(path))
+    const written = bytes.FromText(out.Text())
+    match gio.FileSetContents(path, written) {
+        Ok: {}
+        Err(problem): { discard problem }
+    }
+}
+
+fn secretKey(instance String) keychain.SecretKey { keychain.NewSecretKey("dev.sinty.translate", "instance", NormalizeInstance(instance)) }
+
+/// Gives the key of a server from the keyring, or nothing.
+fn LookupKey(instance String, $done fn(String) void) void {
+    keychain.LookupSecret(secretKey(instance), fn(found Option<String>) void capture($done) {
+        match found {
+            Some(secret): done(secret)
+            None: done("")
+        }
+    })
+}
+
+/// Keeps the key of a server in the keyring, or forgets it when it is empty.
+fn StoreKey(instance String, key String, $done fn(bool) void) void {
+    if key == "" {
+        keychain.ClearSecret(secretKey(instance), fn(cleared bool) void capture($done) {
+            discard cleared
+            done(true)
+        })
+        return
+    }
+    const label = texts.Replace(Tr("Translate API key for %s"), "%s", HostOf(NormalizeInstance(instance)))
+    keychain.StoreSecret(secretKey(instance), label, key, $done)
+}

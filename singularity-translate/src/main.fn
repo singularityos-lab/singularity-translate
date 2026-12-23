@@ -1,0 +1,12 @@
+package main
+
+import sinty
+import sinty.i18n as i18n
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-translate", i18n.ProgramLocaleDirectory())
+    sinty.RunApp<translateApp>(translateId(), "singularity-translate", tr("Translate"), true, args, fn(host sinty.AppHost) translateApp {
+        keepHost(host)
+        translateApp { held = true }
+    })
+}

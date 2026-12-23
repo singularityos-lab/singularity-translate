@@ -1,0 +1,392 @@
+package main
+
+import singularity.translate as translate
+import sinty
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+struct translateState {
+    host Option<sinty.AppHost>
+    window Option<translateWindow>
+    config Option<translate.Config>
+    history Option<translate.History>
+    phrasebook Option<translate.Phrasebook>
+    quick bool
+}
+
+@threadlocal
+var running translateState = translateState { host = .None window = .None config = .None history = .None phrasebook = .None quick = false }
+
+fn translateId() String { "dev.sinty.translate" }
+
+fn translateCode() u64 { 7002 }
+
+fn keepHost(host sinty.AppHost) void {
+    const kept = sinty.AppHost { Application = sinty.ApplicationHandle(host.Application) }
+    running.Edit(fn(&held translateState) void capture($kept) { held.host = .Some(kept) })
+}
+
+fn translateHost() sinty.AppHost {
+    const host = running.With(fn(held translateState) Option<sinty.AppHost> {
+        match held.host {
+            Some(found): .Some(sinty.AppHost { Application = sinty.ApplicationHandle(found.Application) })
+            None: .None
+        }
+    }) else { panic("Translate is not running") }
+    host
+}
+
+fn currentTranslate() Option<translateWindow> { running.With(fn(held translateState) Option<translateWindow> { held.window }) }
+
+/// The settings, opened at the start.
+fn config() translate.Config {
+    const known = running.With(fn(held translateState) Option<translate.Config> {
+        match held.config {
+            Some(found): .Some(found.Clone())
+            None: .None
+        }
+    }) else { return translate.OpenConfig() }
+    known
+}
+
+fn history() translate.History {
+    const known = running.With(fn(held translateState) Option<translate.History> {
+        match held.history {
+            Some(found): .Some(found.Clone())
+            None: .None
+        }
+    }) else { return translate.NewHistory() }
+    known
+}
+
+fn phrasebook() translate.Phrasebook {
+    const known = running.With(fn(held translateState) Option<translate.Phrasebook> {
+        match held.phrasebook {
+            Some(found): .Some(found.Clone())
+            None: .None
+        }
+    }) else { return translate.NewPhrasebook() }
+    known
+}
+
+/// Opens what the user kept and follows its changes.
+fn openStores() void {
+    const settings = translate.NewConfig()
+    const recent = translate.NewHistory()
+    const book = translate.NewPhrasebook()
+    settings.OnChanged(fn(key String) void { settingChanged(key) })
+    recent.OnChanged(fn() void { rebuildHistory() })
+    book.OnChanged(fn() void { phrasebookChanged() })
+    running.Edit(fn(&held translateState) void capture($settings, $recent, $book) {
+        held.config = .Some($settings)
+        held.history = .Some($recent)
+        held.phrasebook = .Some($book)
+    })
+}
+
+fn sameWidget(first sit.WidgetId, second sit.WidgetId) bool {
+    first.Slot == second.Slot && first.Generation == second.Generation
+}
+
+fn adoptWindow(made translateWindow) void {
+    running.Edit(fn(&held translateState) void capture(made) { held.window = .Some(made) })
+    const native = made.window.Window
+    discard native.OnDestroy(fn() void capture(native) {
+        const shown = currentTranslate() else { return }
+        if !sameWidget(shown.window.Window.Id(), native.Id()) return
+        running.Edit(fn(&held translateState) void { held.window = .None })
+    })
+    fillWindow(made)
+}
+
+/// Gives the main window without showing it, making it when there is none.
+fn readyWindow() translateWindow {
+    match currentTranslate() {
+        Some(found): { return found }
+        None: {}
+    }
+    const made = newTranslateWindow(translateHost())
+    adoptWindow(made)
+    made
+}
+
+fn mainWindow() translateWindow {
+    const shown = readyWindow()
+    shown.window.Window.Present()
+    shown
+}
+
+/// Shows the window, or the small one when the command line asked for the clipboard.
+fn showWindow() Option<sit.Window> {
+    const asked = running.Edit(fn(&held translateState) bool {
+        const waiting = held.quick
+        held.quick = false
+        waiting
+    })
+    if !asked return .Some(mainWindow().window.Window)
+    quickTranslate()
+    const small = currentQuick() else { return .None }
+    .Some(small.dialog.Window)
+}
+
+fn openSettings() void { if !sinty.OpenAppSettings(translateId()) { sit.Warning("", "Failed to open settings") } }
+
+/// Opens the first of the files chosen in Files, once the window is on screen.
+fn translateFiles(uris texts.List) void {
+    if uris.Len() == 0 return
+    const address = uris.At(0)
+    const path = gio.FileUriPath(address) else { address }
+    const shown = readyWindow()
+    const window = shown.window.Window
+    if window.GetMapped() {
+        window.Present()
+        openDocument(path)
+        return
+    }
+    keepWaitingFile(path)
+    discard window.OnMap(fn() void {
+        const waiting = takeWaitingFile()
+        if waiting == "" return
+        discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture($waiting) {
+            openDocument(waiting)
+            false
+        })
+    })
+    window.Present()
+}
+
+@threadlocal
+var waitingFile String = ""
+
+fn keepWaitingFile(path String) void { waitingFile.Edit(fn(&held String) void capture(path) { held = text.Copy(path) }) }
+
+fn takeWaitingFile() String {
+    waitingFile.Edit(fn(&held String) String {
+        const found = text.Copy(held)
+        held = ""
+        found
+    })
+}
+
+fn translateMenu() sit.Menu {
+    const file = sit.NewMenu()
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("New Translation"), "win.new"),
+        sinty.NewMenuLine(tr("Translate File…"), "win.translate-file"),
+        sinty.NewMenuLine(tr("Export Phrasebook…"), "win.export-phrasebook"),
+        sinty.NewMenuLine(tr("Set API Key…"), "win.api-key")
+    ]))
+    file.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Close Window"), "win.close"),
+        sinty.NewMenuLine(tr("Quit"), "app.quit")
+    ]))
+    const change = sit.NewMenu()
+    change.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Translate"), "win.translate"),
+        sinty.NewMenuLine(tr("Copy Translation"), "win.copy-translation"),
+        sinty.NewMenuLine(tr("Add to Phrasebook"), "win.star"),
+        sinty.NewMenuLine(tr("Translate Clipboard"), "app.translate-clipboard")
+    ]))
+    change.AppendSection(.None, sinty.MenuOf([
+        sinty.NewMenuLine(tr("Swap Languages"), "win.swap"),
+        sinty.NewMenuLine(tr("Translate From…"), "win.pick-source"),
+        sinty.NewMenuLine(tr("Translate To…"), "win.pick-target")
+    ]))
+    change.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(tr("Find in Phrasebook"), "win.find")]))
+    change.AppendSection(.None, sinty.MenuOf([sinty.NewMenuLine(tr("Settings"), "app.settings")]))
+    const shown = sinty.MenuOf([
+        sinty.NewMenuLine(tr("Phrasebook"), "win.phrasebook"),
+        sinty.NewMenuLine(tr("History"), "win.history"),
+        sinty.NewMenuLine(tr("Clear History"), "win.clear-history"),
+        sinty.NewMenuLine(tr("Listen to Translation"), "win.listen")
+    ])
+    const menu = sit.NewMenu()
+    menu.AppendSubmenu(.Some(tr("File")), file)
+    menu.AppendSubmenu(.Some(tr("Edit")), change)
+    menu.AppendSubmenu(.Some(tr("View")), shown)
+    menu
+}
+
+fn addTranslateCommands(host sinty.AppHost) void {
+    discard host.AddCommand("quit", fn() void {
+        var windows = translateHost().Application.Native.GetWindows()
+        while true {
+            const window = windows.PopFront() else { break }
+            window.Close()
+        }
+    })
+    discard host.AddCommand("settings", fn() void { openSettings() })
+    discard host.AddCommand("translate-clipboard", fn() void { quickTranslate() })
+    discard host.AddValueCommand("translate-files", "as", fn(value sinty.Variant) void { translateFiles(value.Strings()) })
+    discard host.AddValueCommand("show-text", "(ssss)", fn(value sinty.Variant) void {
+        const target = value.At(3).Text()
+        showInWindow(value.At(0).Text(), value.At(1).Text(), value.At(2).Text(), if target != "" { target } else { config().Target() })
+    })
+    discard host.AddValueCommand("translate-text", "s", fn(value sinty.Variant) void { showInWindow(value.Text(), "", "auto", config().Target()) })
+    const native = host.Application.Native
+    native.SetAccelsForAction("app.quit", ["<Control>q"])
+    native.SetAccelsForAction("win.new", ["<Control>n"])
+    native.SetAccelsForAction("app.settings", ["<Control>comma"])
+    native.SetAccelsForAction("win.translate", ["<Control>Return"])
+    native.SetAccelsForAction("win.copy-translation", ["<Control><Shift>c"])
+    native.SetAccelsForAction("win.swap", ["<Control><Shift>s"])
+    native.SetAccelsForAction("win.pick-source", ["<Control>l"])
+    native.SetAccelsForAction("win.pick-target", ["<Control><Shift>l"])
+    native.SetAccelsForAction("win.history", ["<Control>h"])
+    native.SetAccelsForAction("win.listen", ["<Control>k"])
+    native.SetAccelsForAction("win.star", ["<Control>d"])
+    native.SetAccelsForAction("win.phrasebook", ["<Control>b"])
+    native.SetAccelsForAction("win.export-phrasebook", ["<Control><Shift>e"])
+    native.SetAccelsForAction("win.translate-file", ["<Control>o"])
+    native.SetAccelsForAction("win.find", ["<Control>f"])
+    native.SetAccelsForAction("win.close", ["<Control>w"])
+    native.SetAccelsForAction("app.translate-clipboard", ["<Control><Shift>t"])
+}
+
+fn setupStyles() void {
+    const display = sit.DisplayGetDefault() else { return }
+    const provider = sit.NewCssProvider()
+    provider.LoadFromString(translateCss())
+    sit.StyleContextAddProviderForDisplay(display, provider, sit.StyleProviderPriorityUser() + 1)
+}
+
+struct translateApp implements sinty.AppState<translateApp> {
+    held bool
+
+    fn Startup(&self, host sinty.AppHost) void {
+        openStores()
+        installIntents(host)
+        setupStyles()
+        host.Application.SetMenubar(translateMenu())
+        addTranslateCommands(host)
+        const bus = host.Application.Bus() else { return }
+        exportTranslate(bus)
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        if !arguments.Contains("--translate-clipboard") return sinty.CommandLineRequest(arguments, directory)
+        running.Edit(fn(&held translateState) void { held.quick = true })
+        .Some(sinty.NewStartupRequest(.Activate, texts.NewList(), ""))
+    }
+
+    fn Message(&self, code u64, $item Option<sinty.EventItem>) void {
+        discard item
+        if code == translateCode() { translateNow() }
+    }
+
+    fn HasSearch(self) bool { true }
+
+    fn Search(&self, call sinty.SearchCall) void { answerSearch(call) }
+
+    fn Shutdown(&self) void { withdrawTranslate() }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<translateApp> {
+        if sinty.IsServiceRequest(request) return sinty.ServicePlan<translateApp>("translate-1")
+        sinty.SingleTaskPlan<translateApp>("translate-1", "window", .Shell,
+            fn(&state translateApp, context sinty.StartupContext) Result<void, sinty.StartupError> {
+                context.SetWindow(showWindow())
+                .Ok
+            })
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void {
+        discard request
+        discard showWindow()
+    }
+
+    fn SaveModel(&self) sinty.Variant {
+        var empty = sinty.NewVariantBuilder("a{sv}")
+        empty.End()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard model
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String {
+        const shown = currentTranslate() else { return "" }
+        if sameWidget(shown.window.Window.Id(), window.Id()) return "translate"
+        ""
+    }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        discard window
+        saveMigration()
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind != "translate" return .None
+        match currentTranslate() {
+            Some(found): found.window.Window.Destroy()
+            None: {}
+        }
+        const made = newTranslateWindow(translateHost())
+        adoptWindow(made)
+        restoreMigration(data)
+        .Some(made.window.Window)
+    }
+}
+
+fn translateCss() String {
+    ".translate-pane {\n" +
+    "    border-radius: 18px;\n" +
+    "    background-color: alpha(@window_fg_color, 0.04);\n" +
+    "    border: 1px solid alpha(@window_fg_color, 0.06);\n" +
+    "}\n" +
+    "\n" +
+    ".translate-result {\n" +
+    "    background-color: alpha(@accent_bg_color, 0.07);\n" +
+    "}\n" +
+    "\n" +
+    ".translate-pane-header {\n" +
+    "    padding: 8px 8px 0 8px;\n" +
+    "}\n" +
+    "\n" +
+    ".translate-language {\n" +
+    "    font-weight: 700;\n" +
+    "    border-radius: 12px;\n" +
+    "    padding: 4px 10px;\n" +
+    "}\n" +
+    "\n" +
+    ".translate-pane-footer {\n" +
+    "    padding: 4px 8px 8px 16px;\n" +
+    "    min-height: 36px;\n" +
+    "}\n" +
+    "\n" +
+    ".translate-text,\n" +
+    ".translate-text text {\n" +
+    "    background: transparent;\n" +
+    "    font-size: 17px;\n" +
+    "}\n" +
+    "\n" +
+    ".translate-placeholder {\n" +
+    "    font-size: 17px;\n" +
+    "}\n" +
+    "\n" +
+    ".translate-languages contents {\n" +
+    "    padding: 0;\n" +
+    "}\n" +
+    "\n" +
+    ".translate-quick-result {\n" +
+    "    font-size: 17px;\n" +
+    "}\n" +
+    "\n" +
+    ".translate-file-preview {\n" +
+    "    border-radius: 12px;\n" +
+    "}\n" +
+    "\n" +
+    ".translate-file-preview,\n" +
+    ".translate-file-preview text {\n" +
+    "    background-color: alpha(@window_fg_color, 0.04);\n" +
+    "}\n" +
+    "\n" +
+    ".translate-toast {\n" +
+    "    padding: 8px 16px;\n" +
+    "    border-radius: 18px;\n" +
+    "    background-color: alpha(black, 0.7);\n" +
+    "    color: white;\n" +
+    "}\n"
+}

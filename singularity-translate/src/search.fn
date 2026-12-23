@@ -1,0 +1,270 @@
+package main
+
+import singularity.translate as translate
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// A translation asked by the desktop search.
+struct searchTranslation implements col.Cloner<searchTranslation> {
+    id String
+    words String
+    target String
+    translation String
+    detected String
+    provider String
+    problem String
+
+    fn Clone(self) searchTranslation {
+        searchTranslation {
+            id = text.Copy(self.id) words = text.Copy(self.words) target = text.Copy(self.target)
+            translation = text.Copy(self.translation) detected = text.Copy(self.detected) provider = text.Copy(self.provider)
+            problem = text.Copy(self.problem)
+        }
+    }
+}
+
+struct searchMemory {
+    generation u32
+    done col.Map<searchTranslation>
+}
+
+@threadlocal
+var searched searchMemory = searchMemory { generation = 0 done = col.NewMap<searchTranslation>() }
+
+fn searchId(target String, words String) String { target + "\n" + words }
+
+fn newSearchTranslation(target String, words String) searchTranslation {
+    searchTranslation {
+        id = searchId(target, words) words = text.Copy(words) target = text.Copy(target)
+        translation = "" detected = "" provider = "" problem = ""
+    }
+}
+
+fn isLanguage(code String) bool {
+    const known = translate.BuiltinLanguages()
+    var index = 0
+    while index < known.Len() {
+        if text.Equal(col.At(known, index).Code, code) return true
+        index += 1
+    }
+    false
+}
+
+/// Reads what to translate: "tr hello", "translate hello" or "de: hello".
+fn parseSearch(terms texts.List) Option<searchTranslation> {
+    if terms.Len() == 0 return .None
+    const first = terms.At(0)
+    var words = texts.NewList()
+    var index = 1
+    while index < terms.Len() {
+        words.Append(terms.At(index))
+        index += 1
+    }
+    const rest = texts.Trim(texts.Join(words, " "))
+    const lower = gio.Utf8Strdown(first)
+    if lower == "tr" || lower == "translate" {
+        if rest == "" return .None
+        return .Some(newSearchTranslation(config().Target(), rest))
+    }
+    const cut = texts.Cut(first, ":")
+    if !cut.Found || text.ByteLen(cut.Before) < 2 return .None
+    const code = gio.Utf8Strdown(cut.Before)
+    if !isLanguage(code) return .None
+    const after = texts.Trim(cut.After)
+    const wanted = if after != "" && rest != "" { after + " " + rest } else { after + rest }
+    if wanted == "" return .None
+    .Some(newSearchTranslation(code, wanted))
+}
+
+fn splitSearchId(id String) Option<searchTranslation> {
+    const cut = texts.Cut(id, "\n")
+    if !cut.Found || cut.Before == "" || cut.After == "" return .None
+    .Some(newSearchTranslation(cut.Before, cut.After))
+}
+
+fn knownSearch(id String) Option<searchTranslation> {
+    searched.With(fn(held searchMemory) Option<searchTranslation> capture(id) { col.Get<searchTranslation>(held.done, id) })
+}
+
+/// Gives the translation of a result, asking the background service the first time.
+fn runSearch(asked searchTranslation, $done fn(searchTranslation) void) void {
+    match knownSearch(asked.id) {
+        Some(found): {
+            done(found)
+            return
+        }
+        None: {}
+    }
+    const kept = asked.Clone()
+    translate.TranslateWithService(asked.words, "auto", asked.target, fn($result Result<translate.Translation, String>) void capture($done, $kept) {
+        var job = kept.Clone()
+        match result {
+            Ok(found): {
+                job.translation = text.Copy(found.Text)
+                job.detected = text.Copy(found.Detected)
+                job.provider = text.Copy(found.Provider)
+                const stored = job.Clone()
+                searched.Edit(fn(&held searchMemory) void capture($stored) { held.done.Set(stored.id, stored.Clone()) })
+            }
+            Err(problem): { job.problem = problem }
+        }
+        done(job)
+    })
+}
+
+fn currentGeneration() u32 { searched.With(fn(held searchMemory) u32 { held.generation }) }
+
+fn answerSearch(call sinty.SearchCall) void {
+    if call.Method == "GetInitialResultSet" || call.Method == "GetSubsearchResultSet" {
+        findResults(call)
+        return
+    }
+    if call.Method == "GetResultMetas" {
+        describeNext(call, 0, col.NewVec<searchTranslation>())
+        return
+    }
+    if call.Method == "ActivateResult" {
+        activateResult(call)
+        return
+    }
+    if call.Method == "ActivateAction" && call.Action == "open" {
+        openResult(call)
+        return
+    }
+    if call.Method == "LaunchSearch" { launchSearch(call.Terms) }
+    sinty.ReplySearchDone(call)
+}
+
+fn onlyResult(id String) texts.List {
+    var ids = texts.NewList()
+    ids.Append(text.Copy(id))
+    ids
+}
+
+fn findResults(call sinty.SearchCall) void {
+    const asked = parseSearch(call.Terms) else {
+        sinty.ReplySearchResults(call, texts.NewList())
+        return
+    }
+    if knownSearch(asked.id).IsSome() {
+        sinty.ReplySearchResults(call, onlyResult(asked.id))
+        return
+    }
+    const generation = searched.Edit(fn(&held searchMemory) u32 {
+        const next = held.generation + 1
+        held.generation = next
+        next
+    })
+    const kept = sinty.KeepSearchCall(call)
+    discard sit.AddTimeout(sit.PriorityDefault(), 450, fn() bool capture($kept, $asked, generation) {
+        if currentGeneration() != generation {
+            sinty.ReplySearchResults(kept, texts.NewList())
+            return false
+        }
+        const again = sinty.KeepSearchCall(kept)
+        runSearch(asked, fn(job searchTranslation) void capture($again, generation) {
+            const ids = if currentGeneration() == generation { onlyResult(job.id) } else { texts.NewList() }
+            sinty.ReplySearchResults(again, ids)
+        })
+        false
+    })
+}
+
+/// Translates the results one after the other, then describes them all.
+fn describeNext(call sinty.SearchCall, index i32, $jobs col.Vec<searchTranslation>) void {
+    if index >= call.Ids.Len() {
+        describeResults(call, jobs)
+        return
+    }
+    const asked = splitSearchId(call.Ids.At(index)) else {
+        describeNext(call, index + 1, $jobs)
+        return
+    }
+    const kept = sinty.KeepSearchCall(call)
+    runSearch(asked, fn(job searchTranslation) void capture($kept, $jobs, index) {
+        var more = col.CloneVec(jobs)
+        more.Push(job.Clone())
+        describeNext(kept, index + 1, $more)
+    })
+}
+
+fn shortened(value String) String {
+    const shown = texts.Trim(texts.Replace(value, "\n", " "))
+    if translate.Characters(shown) <= 200 return shown
+    translate.FirstCharacters(shown, 200) + "…"
+}
+
+fn describeTranslation(job searchTranslation) String {
+    const names = translate.BuiltinLanguages()
+    const to = translate.LanguageName(names, job.target)
+    const pair = if job.detected != "" && job.detected != "auto" {
+        i18n.Fill2(tr("%s to %s"), translate.LanguageName(names, job.detected), to)
+    } else {
+        i18n.Fill1(tr("To %s"), to)
+    }
+    if job.provider == "" return pair
+    i18n.Fill2(tr("%s, by %s"), pair, job.provider)
+}
+
+fn describeResults(call sinty.SearchCall, jobs col.Vec<searchTranslation>) void {
+    var metas = sinty.NewSearchMetas()
+    var index = 0
+    while index < jobs.Len() {
+        const job = col.At(jobs, index)
+        index += 1
+        const failed = job.problem != ""
+        var actions = sinty.NewSearchActions()
+        actions.Add("open", tr("Open in Translate"), "document-open-symbolic")
+        metas.AddWithActions(sinty.SearchMeta {
+            Id = text.Copy(job.id) Name = if failed { tr("Could Not Translate") } else { shortened(job.translation) }
+            Description = if failed { text.Copy(job.problem) } else { describeTranslation(job) } Icon = "" Score = 100.0
+        }, &actions)
+    }
+    sinty.ReplySearchMetas(call, &metas)
+}
+
+fn activateResult(call sinty.SearchCall) void {
+    const asked = splitSearchId(call.Id) else {
+        sinty.ReplySearchDone(call)
+        return
+    }
+    const kept = sinty.KeepSearchCall(call)
+    runSearch(asked, fn(job searchTranslation) void capture($kept) {
+        if job.problem != "" || job.translation == "" {
+            openSearch(job)
+            sinty.ReplySearchDone(kept)
+            return
+        }
+        sinty.ReplySearchCopy(kept, job.translation, false, 0)
+    })
+}
+
+fn openResult(call sinty.SearchCall) void {
+    const asked = splitSearchId(call.Id) else {
+        sinty.ReplySearchDone(call)
+        return
+    }
+    const kept = sinty.KeepSearchCall(call)
+    runSearch(asked, fn(job searchTranslation) void capture($kept) {
+        openSearch(job)
+        sinty.ReplySearchDone(kept)
+    })
+}
+
+fn launchSearch(terms texts.List) void {
+    const asked = parseSearch(terms) else {
+        discard showWindow()
+        return
+    }
+    const job = knownSearch(asked.id) else { asked }
+    openSearch(job)
+}
+
+fn openSearch(job searchTranslation) void {
+    showInWindow(job.words, job.translation, if job.detected != "" { job.detected } else { "auto" }, job.target)
+}

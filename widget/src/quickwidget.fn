@@ -1,0 +1,316 @@
+package translatewidget
+
+import singularity.translate as translate
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+fn tr(message String) String { translate.Tr(message) }
+
+fn savedTarget(config Option<sinty.Variant>) String {
+    const value = config else { return "" }
+    if !value.Is("s") return ""
+    value.Text()
+}
+
+/// Creates the provider of the quick translation widget.
+fn NewQuickProvider() sinty.OverviewWidgetProvider {
+    var sizes = col.NewVec<sinty.WidgetSize>()
+    sizes.Push(sinty.NewWidgetSize(2, 2))
+    sizes.Push(sinty.NewWidgetSize(4, 2))
+    sizes.Push(sinty.NewWidgetSize(4, 4))
+    sinty.NewOverviewWidgetProvider("translate.quick", "dev.sinty.translate", tr("Quick Translation"), "preferences-desktop-locale-symbolic", sizes,
+        fn(instance String, size sinty.WidgetSize, $config Option<sinty.Variant>) sit.WidgetRef {
+            discard instance
+            discard size
+            newQuickInstance(savedTarget(config))
+        },
+        configureInstance,
+        fn(instance String) bool {
+            discard instance
+            true
+        })
+}
+
+fn configureInstance(instance String) void {
+    const target = savedTarget(sinty.OverviewWidgetRegistryDefault().GetInstanceConfig(instance))
+    const kept = text.Copy(instance)
+    translate.ServiceLanguageNames(fn($result Result<col.Vec<translate.Language>, String>) void capture($kept, $target) {
+        match result {
+            Ok(names): showDialog(kept, target, names)
+            Err(message): sit.Warning("", "translate widget: " + message)
+        }
+    })
+}
+
+fn newChoice(id String, label String) sinty.SelectionItem {
+    sinty.SelectionItem { Id = text.Copy(id) Label = text.Copy(label) Subtitle = "" Icon = .None }
+}
+
+/// The value picked in the dialog of an instance.
+struct chosenTarget {
+    value String
+}
+
+@threadlocal
+var chosenTargets col.Map<chosenTarget> = col.NewMap<chosenTarget>()
+
+fn chooseTarget(instance String, value String) void {
+    chosenTargets.Edit(fn(&all col.Map<chosenTarget>) void capture(instance, value) { all.Set(instance, chosenTarget { value = text.Copy(value) }) })
+}
+
+fn takeTarget(instance String) String {
+    const taken = chosenTargets.Edit(fn(&all col.Map<chosenTarget>) Option<chosenTarget> capture(instance) { all.Remove(instance) }) else { return "" }
+    taken.value
+}
+
+fn showDialog(instance String, target String, names col.Vec<translate.Language>) void {
+    const dialog = sinty.NewAnchoredShellDialog(sit.ApplicationGetDefault(), true, true, true, true)
+    const box = sit.NewBox(.Vertical, 16)
+    box.SetSizeRequest(380, -1)
+    box.SetMarginTop(24)
+    box.SetMarginBottom(24)
+    box.SetMarginStart(24)
+    box.SetMarginEnd(24)
+
+    var sorted = col.CloneVec(names)
+    sorted.Sort(fn(first translate.Language, second translate.Language) i32 { gio.Utf8Collate(first.Name, second.Name) })
+    var options = col.NewVec<sinty.SelectionItem>()
+    options.Push(newChoice("", tr("Same as Translate")))
+    sorted.Each(fn(index i32, language translate.Language) void capture(&options) {
+        discard index
+        options.Push(newChoice(language.Code, language.Name))
+    })
+    chooseTarget(instance, target)
+    const group = sinty.NewPreferencesGroup(tr("Quick Translation"))
+    const row = sinty.NewDetailedSelectionRow(tr("Translate To"), options, target)
+    const picked = text.Copy(instance)
+    row.OnSelected(fn(item String) void capture($picked) { chooseTarget(picked, item) })
+    group.AddRow(row)
+    box.Append(group)
+
+    const buttons = sit.NewBox(.Horizontal, 8)
+    buttons.SetHalign(.End)
+    const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+    const closing = text.Copy(instance)
+    discard cancel.OnClicked(fn() void capture(dialog, $closing) {
+        discard takeTarget(closing)
+        dialog.CloseDialog()
+    })
+    buttons.Append(cancel)
+    const save = sit.NewButtonWithLabel(tr("Save"))
+    save.AddCssClass("suggested-action")
+    const saving = text.Copy(instance)
+    discard save.OnClicked(fn() void capture(dialog, $saving) {
+        const chosen = takeTarget(saving)
+        const value Option<sinty.Variant> = if chosen != "" { .Some(sinty.VariantText(chosen)) } else { .None }
+        discard sinty.OverviewWidgetRegistryDefault().SaveInstanceConfig(saving, value)
+        dialog.CloseDialog()
+    })
+    buttons.Append(save)
+    box.Append(buttons)
+    dialog.ContentBox().Append(box)
+    dialog.Window.Present()
+}
+
+/// The widgets of one card.
+struct quickView {
+    box sit.Box
+    pair sit.Label
+    entry sit.Entry
+    result sit.Label
+    detail sit.Label
+    copy sit.Button
+    spinner sit.Spinner
+
+    fn key(self) String { sinty.WidgetKey(self.box) }
+}
+
+struct quickCard {
+    target String
+    names col.Vec<translate.Language>
+    generation u32
+}
+
+@threadlocal
+var cards col.Map<quickCard> = col.NewMap<quickCard>()
+
+fn changeCard(key String, $act fn(&quickCard) void) void {
+    cards.Edit(fn(&all col.Map<quickCard>) void capture(key, $act) { discard all.Edit(key, $act) })
+}
+
+fn cardTarget(key String) String {
+    var found = ""
+    cards.With(fn(all col.Map<quickCard>) void capture(key, &found) {
+        discard all.Visit(key, fn(card quickCard) void capture(&found) { found = text.Copy(card.target) })
+    })
+    found
+}
+
+fn cardGeneration(key String) u32 {
+    var found u32 = 0
+    cards.With(fn(all col.Map<quickCard>) void capture(key, &found) {
+        discard all.Visit(key, fn(card quickCard) void capture(&found) { found = card.generation })
+    })
+    found
+}
+
+fn nameFor(key String, code String) String {
+    var found = text.Copy(code)
+    cards.With(fn(all col.Map<quickCard>) void capture(key, code, &found) {
+        discard all.Visit(key, fn(card quickCard) void capture(code, &found) {
+            card.names.Each(fn(index i32, language translate.Language) void capture(code, &found) {
+                discard index
+                if text.Equal(language.Code, code) { found = text.Copy(language.Name) }
+            })
+        })
+    })
+    found
+}
+
+fn cardHead(pair sit.Label) sit.Box {
+    const head = sit.NewBox(.Horizontal, 8)
+    const title = sit.NewLabel(tr("Translate"))
+    title.AddCssClass("heading")
+    title.SetXalign(0.0)
+    title.SetHexpand(true)
+    head.Append(title)
+    pair.AddCssClass("dim-label")
+    pair.AddCssClass("caption")
+    pair.SetEllipsize(.End)
+    head.Append(pair)
+    head
+}
+
+fn cardResult(result sit.Label) sit.ScrolledWindow {
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetVexpand(true)
+    result.AddCssClass("dim-label")
+    result.SetWrap(true)
+    result.SetWrapMode(.WordChar)
+    result.SetXalign(0.0)
+    result.SetYalign(0.0)
+    result.SetSelectable(true)
+    result.SetValign(.Start)
+    scroll.SetChild(result)
+    scroll
+}
+
+fn cardFoot(detail sit.Label, spinner sit.Spinner, copy sit.Button) sit.Box {
+    const foot = sit.NewBox(.Horizontal, 6)
+    detail.AddCssClass("dim-label")
+    detail.AddCssClass("caption")
+    detail.SetXalign(0.0)
+    detail.SetHexpand(true)
+    detail.SetEllipsize(.End)
+    foot.Append(detail)
+    spinner.SetVisible(false)
+    foot.Append(spinner)
+    copy.SetTooltipText(tr("Copy"))
+    sinty.SetAccessibleLabel(copy, tr("Copy"))
+    copy.AddCssClass("flat")
+    copy.AddCssClass("circular")
+    copy.SetSensitive(false)
+    foot.Append(copy)
+    foot
+}
+
+/// Creates a card that translates what is typed in it.
+fn newQuickInstance(target String) sit.WidgetRef {
+    const box = sit.NewBox(.Vertical, 8)
+    box.AddCssClass("overview-widget-card")
+    box.SetHexpand(true)
+    box.SetVexpand(true)
+    box.SetOverflow(.Hidden)
+    const inner = sit.NewBox(.Vertical, 8)
+    inner.SetMarginTop(12)
+    inner.SetMarginBottom(12)
+    inner.SetMarginStart(14)
+    inner.SetMarginEnd(14)
+    inner.SetVexpand(true)
+    box.Append(inner)
+
+    const shown = quickView {
+        box = box pair = sit.NewLabel("") entry = sit.NewEntry() result = sit.NewLabel(tr("The translation appears here"))
+        detail = sit.NewLabel("") copy = sit.NewButtonFromIconName("edit-copy-symbolic") spinner = sit.NewSpinner()
+    }
+    inner.Append(cardHead(shown.pair))
+    shown.entry.SetPlaceholderText(tr("Type and press Enter"))
+    discard shown.entry.OnActivate(fn() void capture(shown) { runCard(shown) })
+    inner.Append(shown.entry)
+    inner.Append(cardResult(shown.result))
+    inner.Append(cardFoot(shown.detail, shown.spinner, shown.copy))
+    discard shown.copy.OnClicked(fn() void capture(shown) {
+        shown.box.GetClipboard().SetText(shown.result.GetLabel())
+        shown.detail.SetLabel(tr("Copied"))
+    })
+    const key = shown.key()
+    cards.Edit(fn(&all col.Map<quickCard>) void capture(key, target) {
+        all.Set(key, quickCard { target = text.Copy(target) names = col.NewVec<translate.Language>() generation = 0 })
+    })
+    discard box.OnDestroy(fn() void capture($key) { cards.Edit(fn(&all col.Map<quickCard>) void capture(key) { discard all.Remove(key) }) })
+    loadNames(shown)
+    box.AsWidget()
+}
+
+fn loadNames(shown quickView) void {
+    translate.ServiceLanguageNames(fn($result Result<col.Vec<translate.Language>, String>) void capture(shown) {
+        if !shown.box.IsAlive() return
+        const names = result else message {
+            shown.detail.SetLabel(message)
+            showPair(shown)
+            return
+        }
+        changeCard(shown.key(), fn(&card quickCard) void capture($names) { card.names = names })
+        if cardTarget(shown.key()) != "" {
+            showPair(shown)
+            return
+        }
+        translate.ServiceDefaultTarget(fn($result Result<String, String>) void capture(shown) {
+            if !shown.box.IsAlive() return
+            match result {
+                Ok(code): changeCard(shown.key(), fn(&card quickCard) void capture($code) { card.target = code })
+                Err(message): shown.detail.SetLabel(message)
+            }
+            showPair(shown)
+        })
+    })
+}
+
+fn showPair(shown quickView) void {
+    const target = cardTarget(shown.key())
+    shown.pair.SetLabel(if target != "" { i18n.Fill1(tr("To %s"), nameFor(shown.key(), target)) } else { "" })
+}
+
+fn runCard(shown quickView) void {
+    const words = texts.Trim(shown.entry.GetText())
+    if words == "" return
+    const key = shown.key()
+    const generation = cardGeneration(key) + 1
+    changeCard(key, fn(&card quickCard) void capture(generation) { card.generation = generation })
+    shown.spinner.SetVisible(true)
+    shown.spinner.SetSpinning(true)
+    shown.copy.SetSensitive(false)
+    shown.detail.SetLabel(tr("Translating…"))
+    translate.TranslateWithService(words, "auto", cardTarget(key), fn($result Result<translate.Translation, String>) void capture(shown, generation) {
+        if !shown.box.IsAlive() || cardGeneration(shown.key()) != generation return
+        shown.spinner.SetSpinning(false)
+        shown.spinner.SetVisible(false)
+        const found = result else message {
+            shown.result.SetLabel(tr("Could not translate"))
+            shown.result.AddCssClass("dim-label")
+            shown.detail.SetLabel(message)
+            return
+        }
+        shown.result.SetLabel(found.Text)
+        shown.result.RemoveCssClass("dim-label")
+        shown.copy.SetSensitive(found.Text != "")
+        const known = found.Detected != "" && found.Detected != "auto"
+        shown.detail.SetLabel(if known { i18n.Fill1(tr("From %s"), nameFor(shown.key(), found.Detected)) } else { text.Copy(found.Provider) })
+    })
+}

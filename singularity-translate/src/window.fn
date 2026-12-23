@@ -1,0 +1,1356 @@
+package main
+
+import singularity.translate as translate
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.services as services
+import sit
+import sit.gio as gio
+import std.bytes
+import std.text
+import texts
+
+fn tr(message String) String { i18n.TrIn("singularity-translate", message) }
+
+/// The widgets of the main window.
+struct translateWindow {
+    window sinty.AppWindow
+    root sit.Overlay
+    sourceView sit.TextView
+    targetView sit.TextView
+    sourcePlaceholder sit.Label
+    targetPlaceholder sit.Label
+    sourceLanguage languageButton
+    targetLanguage languageButton
+    count sit.Label
+    provider sit.Label
+    results sit.Stack
+    problem sinty.StatusPage
+    problemSettings sit.Button
+    problemKey sit.Button
+    listenSource sit.Button
+    listenTarget sit.Button
+    copy sit.Button
+    star sit.Button
+    busy sit.Spinner
+    pages sit.Stack
+    phrases phrasePage
+    phraseSearch sinty.SearchBubble
+    phraseBubble sit.Button
+    exportBubble sit.Button
+    swapBubble sit.Button
+    historyBubble sit.Button
+    translateBubble sit.Button
+    history sinty.AppSidebar
+    toast sit.Label
+}
+
+struct languageButton {
+    button sit.Button
+    label sit.Label
+}
+
+struct phrasePage {
+    stack sit.Stack
+    list sit.Box
+}
+
+/// What the main window is doing.
+struct paneState {
+    backend translate.Backend
+    backendSerial u32
+    languages col.Vec<translate.Language>
+    detected String
+    last String
+    quiet col.Vec<String>
+    serial u32
+    query String
+    speech u32
+    player Option<sinty.SoundPlayback>
+    debounce u32
+    remember u32
+    reload u32
+    toast u32
+}
+
+fn emptyPane() paneState {
+    paneState {
+        backend = translate.NewBackend("libretranslate") backendSerial = 0 languages = translate.BuiltinLanguages()
+        detected = "" last = "" quiet = col.NewVec<String>() serial = 0 query = "" speech = 0 player = .None
+        debounce = 0 remember = 0 reload = 0 toast = 0
+    }
+}
+
+@threadlocal
+var pane paneState = emptyPane()
+
+fn currentBackend() translate.Backend { pane.With(fn(held paneState) translate.Backend { held.backend.Clone() }) }
+
+fn backendSerial() u32 { pane.With(fn(held paneState) u32 { held.backendSerial }) }
+
+fn knownLanguages() col.Vec<translate.Language> { pane.With(fn(held paneState) col.Vec<translate.Language> { col.CloneVec(held.languages) }) }
+
+fn languageName(code String) String { translate.LanguageName(knownLanguages(), code) }
+
+fn detectedLanguage() String { pane.With(fn(held paneState) String { text.Copy(held.detected) }) }
+
+fn setDetected(code String) void { pane.Edit(fn(&held paneState) void capture(code) { held.detected = text.Copy(code) }) }
+
+fn setLast(key String) void { pane.Edit(fn(&held paneState) void capture(key) { held.last = text.Copy(key) }) }
+
+fn phraseQuery() String { pane.With(fn(held paneState) String { text.Copy(held.query) }) }
+
+fn contentOf(from sit.TextView) String { sit.TextBufferText(from.GetBuffer()) }
+
+fn setContent(into sit.TextView, value String) void { into.GetBuffer().SetText(value, -1) }
+
+/// The language of the text: the chosen one, or the one found by the service.
+fn currentSource() String {
+    const chosen = config().Source()
+    const found = detectedLanguage()
+    if chosen == "auto" && found != "" return found
+    chosen
+}
+
+/// The language used to read the text aloud, or nothing while it is unknown.
+fn spokenSource() String {
+    const chosen = config().Source()
+    if chosen == "auto" return detectedLanguage()
+    chosen
+}
+
+fn requestKey(words String) String {
+    currentBackend().Id + "|" + config().Source() + "|" + config().Target() + "|" + words
+}
+
+/// Stops a timer of the window, when it runs.
+fn endTimer(id u32) void { if id != 0 { discard sit.RemoveSource(id) } }
+
+fn endDebounce() void {
+    endTimer(pane.Edit(fn(&held paneState) u32 {
+        const armed u32 = held.debounce
+        held.debounce = 0
+        armed
+    }))
+}
+
+fn endWindowTimers() void {
+    endDebounce()
+    endTimer(pane.Edit(fn(&held paneState) u32 {
+        const armed u32 = held.remember
+        held.remember = 0
+        armed
+    }))
+    endTimer(pane.Edit(fn(&held paneState) u32 {
+        const armed u32 = held.reload
+        held.reload = 0
+        armed
+    }))
+    endTimer(pane.Edit(fn(&held paneState) u32 {
+        const armed u32 = held.toast
+        held.toast = 0
+        armed
+    }))
+}
+
+fn nextSerial() u32 {
+    pane.Edit(fn(&held paneState) u32 {
+        const next = held.serial + 1
+        held.serial = next
+        next
+    })
+}
+
+fn isCurrent(serial u32) bool { pane.With(fn(held paneState) bool capture(serial) { held.serial == serial }) }
+
+fn withMargins(words sit.TextView) void {
+    words.SetWrapMode(.WordChar)
+    words.AddCssClass("translate-text")
+    words.SetTopMargin(8)
+    words.SetBottomMargin(8)
+    words.SetLeftMargin(16)
+    words.SetRightMargin(16)
+}
+
+fn newPlaceholder(words String) sit.Label {
+    const label = sit.NewLabel(words)
+    label.AddCssClass("dim-label")
+    label.AddCssClass("translate-placeholder")
+    label.SetHalign(.Start)
+    label.SetValign(.Start)
+    label.SetMarginStart(18)
+    label.SetMarginTop(8)
+    label.SetCanTarget(false)
+    label
+}
+
+fn newLanguageButton(tooltip String) languageButton {
+    const button = sit.NewButton()
+    button.AddCssClass("flat")
+    button.AddCssClass("translate-language")
+    const inner = sit.NewBox(.Horizontal, 6)
+    const label = sit.NewLabel("")
+    label.SetEllipsize(.End)
+    label.SetMaxWidthChars(22)
+    inner.Append(label)
+    inner.Append(sit.NewImageFromIconName("pan-down-symbolic"))
+    button.SetChild(inner)
+    button.SetTooltipText(tooltip)
+    languageButton { button = button label = label }
+}
+
+fn newPaneHeader(language languageButton) sit.Box {
+    const header = sit.NewBox(.Horizontal, 6)
+    header.AddCssClass("translate-pane-header")
+    header.Append(language.button)
+    header
+}
+
+fn newFooter() sit.Box {
+    const footer = sit.NewBox(.Horizontal, 4)
+    footer.AddCssClass("translate-pane-footer")
+    footer
+}
+
+fn footerButton(icon String, tooltip String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.AddCssClass("circular")
+    button.SetTooltipText(tooltip)
+    sinty.SetAccessibleLabel(button, tooltip)
+    button
+}
+
+fn textScroll(child sit.Widget) sit.ScrolledWindow {
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetChild(child)
+    scroll
+}
+
+fn pillButton(label String) sit.Button {
+    const button = sit.NewButtonWithLabel(label)
+    button.AddCssClass("pill")
+    button
+}
+
+fn suggestedButton(label String) sit.Button {
+    const button = pillButton(label)
+    button.AddCssClass("suggested-action")
+    button
+}
+
+/// The left pane, where the text is typed.
+struct sourcePane {
+    root sit.Box
+    language languageButton
+    words sit.TextView
+    placeholder sit.Label
+    count sit.Label
+    listen sit.Button
+}
+
+fn newSourcePane() sourcePane {
+    const root = sit.NewBox(.Vertical, 0)
+    root.AddCssClass("translate-pane")
+    const language = newLanguageButton(tr("Translate From"))
+    discard language.button.OnClicked(fn() void { pickLanguage(true) })
+    root.Append(newPaneHeader(language))
+
+    const words = sit.NewTextView()
+    withMargins(words)
+    words.SetAcceptsTab(false)
+    sinty.SetAccessibleLabel(words, tr("Text to translate"))
+    discard words.GetBuffer().OnChanged(fn() void { sourceChanged() })
+    sinty.AttachEditableMenu(words, true)
+    const keys = sit.NewEventControllerKey()
+    discard keys.OnKeyPressed(fn(key u32, code u32, state u32) bool {
+        discard code
+        if (key != sit.KeyReturn() && key != 0xff8d) || (state & sit.ModifierTypeControlMask()) == 0 return false
+        translateNow()
+        true
+    })
+    words.AddController(keys)
+    const placeholder = newPlaceholder(tr("Type or paste text"))
+    const overlay = sit.NewOverlay()
+    const scroll = textScroll(words)
+    scroll.SetVexpand(true)
+    overlay.SetChild(scroll)
+    overlay.AddOverlay(placeholder)
+    root.Append(overlay)
+
+    const footer = newFooter()
+    const count = sit.NewLabel("")
+    count.AddCssClass("dim-label")
+    count.AddCssClass("caption")
+    count.AddCssClass("numeric")
+    count.SetHexpand(true)
+    count.SetXalign(0.0)
+    footer.Append(count)
+    const listen = footerButton("audio-speakers-symbolic", tr("Listen"))
+    discard listen.OnClicked(fn() void { speak(false) })
+    footer.Append(listen)
+    const paste = footerButton("edit-paste-symbolic", tr("Paste"))
+    discard paste.OnClicked(fn() void { pasteText() })
+    footer.Append(paste)
+    const clear = footerButton("edit-clear-symbolic", tr("Clear"))
+    discard clear.OnClicked(fn() void { clearText() })
+    footer.Append(clear)
+    root.Append(footer)
+    sourcePane { root = root language = language words = words placeholder = placeholder count = count listen = listen }
+}
+
+/// The right pane, where the translation is shown.
+struct targetPane {
+    root sit.Box
+    language languageButton
+    words sit.TextView
+    placeholder sit.Label
+    results sit.Stack
+    problem problemPage
+    busy sit.Spinner
+    provider sit.Label
+    listen sit.Button
+    star sit.Button
+    copy sit.Button
+}
+
+struct problemPage {
+    page sinty.StatusPage
+    settings sit.Button
+    key sit.Button
+}
+
+fn newProblemPage() problemPage {
+    const page = sinty.NewStatusPage("network-error", "", "")
+    const actions = sit.NewBox(.Horizontal, 12)
+    actions.SetHalign(.Center)
+    const settings = pillButton(tr("Settings"))
+    discard settings.OnClicked(fn() void { openSettings() })
+    actions.Append(settings)
+    const key = pillButton(tr("Set API Key"))
+    discard key.OnClicked(fn() void { askApiKey() })
+    actions.Append(key)
+    const retry = suggestedButton(tr("Try Again"))
+    discard retry.OnClicked(fn() void { translateNow() })
+    actions.Append(retry)
+    page.SetChild(.Some(actions.AsWidget()))
+    problemPage { page = page settings = settings key = key }
+}
+
+fn newLoading() sit.Box {
+    const loading = sit.NewBox(.Vertical, 12)
+    loading.SetValign(.Center)
+    loading.SetHalign(.Center)
+    const spinner = sit.NewSpinner()
+    spinner.SetSpinning(true)
+    spinner.SetSizeRequest(32, 32)
+    loading.Append(spinner)
+    const label = sit.NewLabel(tr("Translating…"))
+    label.AddCssClass("dim-label")
+    loading.Append(label)
+    loading
+}
+
+fn newTargetPane() targetPane {
+    const root = sit.NewBox(.Vertical, 0)
+    root.AddCssClass("translate-pane")
+    root.AddCssClass("translate-result")
+    const language = newLanguageButton(tr("Translate To"))
+    discard language.button.OnClicked(fn() void { pickLanguage(false) })
+    root.Append(newPaneHeader(language))
+
+    const words = sit.NewTextView()
+    words.SetEditable(false)
+    words.SetCursorVisible(false)
+    withMargins(words)
+    sinty.SetAccessibleLabel(words, tr("Translation"))
+    sinty.AttachEditableMenu(words, false)
+    const placeholder = newPlaceholder(tr("The translation appears here"))
+    const overlay = sit.NewOverlay()
+    overlay.SetChild(textScroll(words))
+    overlay.AddOverlay(placeholder)
+
+    const problem = newProblemPage()
+    const results = sit.NewStack()
+    results.SetTransitionType(.Crossfade)
+    results.SetVexpand(true)
+    discard results.AddNamed(overlay, "text")
+    discard results.AddNamed(newLoading(), "loading")
+    discard results.AddNamed(textScroll(problem.page.Root), "error")
+    root.Append(results)
+
+    const footer = newFooter()
+    const busy = sit.NewSpinner()
+    busy.SetVisible(false)
+    footer.Append(busy)
+    const provider = sit.NewLabel("")
+    provider.AddCssClass("dim-label")
+    provider.AddCssClass("caption")
+    provider.SetEllipsize(.End)
+    provider.SetHexpand(true)
+    provider.SetXalign(0.0)
+    footer.Append(provider)
+    const listen = footerButton("audio-speakers-symbolic", tr("Listen"))
+    discard listen.OnClicked(fn() void { speak(true) })
+    footer.Append(listen)
+    const star = footerButton("non-starred-symbolic", tr("Add to Phrasebook"))
+    discard star.OnClicked(fn() void { toggleStar() })
+    footer.Append(star)
+    const copy = footerButton("edit-copy-symbolic", tr("Copy Translation"))
+    discard copy.OnClicked(fn() void { copyResult() })
+    footer.Append(copy)
+    const share = footerButton("singularity-share-symbolic", tr("Share Translation"))
+    discard share.OnClicked(fn() void { shareResult() })
+    footer.Append(share)
+    root.Append(footer)
+    targetPane {
+        root = root language = language words = words placeholder = placeholder results = results problem = problem
+        busy = busy provider = provider listen = listen star = star copy = copy
+    }
+}
+
+fn newPhrasePage() phrasePage {
+    const list = sit.NewBox(.Vertical, 18)
+    list.SetMarginTop(12)
+    list.SetMarginBottom(24)
+    const scroll = textScroll(sinty.NewClamp(list, 760))
+    scroll.SetVexpand(true)
+    const nothing = sinty.NewStatusPage("system-search", tr("No Results"), tr("No saved phrase matches your search."))
+    nothing.Root.SetVexpand(true)
+    const clear = suggestedButton(tr("Clear Search"))
+    clear.SetHalign(.Center)
+    discard clear.OnClicked(fn() void {
+        const shown = currentTranslate() else { return }
+        shown.phraseSearch.Clear()
+    })
+    nothing.SetChild(.Some(clear.AsWidget()))
+    const none = sinty.NewWelcomePage("user-bookmarks", tr("No Saved Phrases"), tr("Empty phrasebook. Ctrl+D stars a translation."))
+    none.SetSection(true)
+    none.AddAction("dev.sinty.translate", tr("Translate Something"), tr("Type or paste the text to translate"), fn() void { togglePhrasebook() })
+    none.AddAction("text-x-generic", tr("Translate a File"), tr("A text or Markdown file in one go"), fn() void { translateFile() })
+    const stack = sit.NewStack()
+    discard stack.AddNamed(scroll, "list")
+    discard stack.AddNamed(nothing.Root, "empty")
+    discard stack.AddNamed(none.Root, "none")
+    stack.SetMarginTop(64)
+    stack.SetMarginStart(20)
+    stack.SetMarginEnd(20)
+    phrasePage { stack = stack list = list }
+}
+
+fn newTranslateWindow(host sinty.AppHost) translateWindow {
+    endWindowTimers()
+    pane.Edit(fn(&held paneState) void {
+        const serial = held.serial + 1
+        const reload = held.backendSerial + 1
+        held = emptyPane()
+        held.serial = serial
+        held.backendSerial = reload
+    })
+    const window = host.NewWindow(tr("Translate"), 1000, 620)
+    window.Window.SetSizeRequest(360, 420)
+    const source = newSourcePane()
+    const target = newTargetPane()
+    const split = newSplitBox(source.root, target.root)
+    split.Widget.SetMarginTop(64)
+    split.Widget.SetMarginBottom(20)
+    split.Widget.SetMarginStart(20)
+    split.Widget.SetMarginEnd(20)
+    const phrases = newPhrasePage()
+    const pages = sit.NewStack()
+    pages.SetTransitionType(.Crossfade)
+    discard pages.AddNamed(split.Widget, "translate")
+    discard pages.AddNamed(phrases.stack, "phrasebook")
+    const root = sit.NewOverlay()
+    root.SetChild(pages)
+    const toast = sit.NewLabel("")
+    toast.AddCssClass("translate-toast")
+    toast.SetHalign(.Center)
+    toast.SetValign(.End)
+    toast.SetMarginBottom(36)
+    toast.SetCanTarget(false)
+    toast.SetVisible(false)
+    root.AddOverlay(toast)
+    window.SetContent(root)
+
+    const history = sinty.NewAppSidebar(260)
+    window.SetSidebar(history.Root)
+    window.SetSidebarVisible(false)
+
+    const phraseSearch = window.AddBubbleSearch(tr("Search Phrasebook"), fn(typed String) void {
+        pane.Edit(fn(&held paneState) void capture(typed) { held.query = texts.Trim(typed) })
+        rebuildPhrasebook()
+    })
+    const swapBubble = window.AddBubbleIcon("object-flip-horizontal-symbolic", tr("Swap Languages"), fn() void { swapLanguages() })
+    const historyBubble = window.AddBubbleIcon("document-open-recent-symbolic", tr("History"), fn() void { toggleHistory() })
+    const exportBubble = window.AddBubbleIcon("document-save-as-symbolic", tr("Export Phrasebook as CSV (Ctrl+Shift+E)"), fn() void { exportPhrasebook() })
+    const phraseBubble = window.AddBubbleIcon("user-bookmarks-symbolic", tr("Phrasebook (Ctrl+B)"), fn() void { togglePhrasebook() })
+    const translateBubble = window.AddBubbleSuggested(tr("Translate"), host.Emitter(), translateCode())
+    const made = translateWindow {
+        window = window root = root sourceView = source.words targetView = target.words sourcePlaceholder = source.placeholder
+        targetPlaceholder = target.placeholder sourceLanguage = source.language targetLanguage = target.language
+        count = source.count provider = target.provider results = target.results problem = target.problem.page
+        problemSettings = target.problem.settings problemKey = target.problem.key listenSource = source.listen
+        listenTarget = target.listen copy = target.copy star = target.star busy = target.busy pages = pages phrases = phrases
+        phraseSearch = phraseSearch phraseBubble = phraseBubble exportBubble = exportBubble swapBubble = swapBubble
+        historyBubble = historyBubble translateBubble = translateBubble history = history toast = toast
+    }
+    installWindowCommands(window)
+    made
+}
+
+/// Fills a window that has just become the current one.
+fn fillWindow(made translateWindow) void {
+    rebuildHistory()
+    rebuildPhrasebook()
+    syncMode()
+    syncStar()
+    applyBackend()
+    syncLive()
+    const native = made.window.Window
+    discard native.OnCloseRequest(fn() bool {
+        endWindowTimers()
+        discard nextSerial()
+        false
+    })
+    discard made.sourceView.GrabFocus()
+}
+
+fn installWindowCommands(window sinty.AppWindow) void {
+    window.AddCommand("new", fn() void { clearText() })
+    window.AddCommand("copy-translation", fn() void { copyResult() })
+    window.AddCommand("swap", fn() void { swapLanguages() })
+    window.AddCommand("translate", fn() void { translateNow() })
+    window.AddCommand("history", fn() void { toggleHistory() })
+    window.AddCommand("clear-history", fn() void { confirmClearHistory() })
+    window.AddCommand("api-key", fn() void { askApiKey() })
+    window.AddCommand("pick-source", fn() void { pickLanguage(true) })
+    window.AddCommand("pick-target", fn() void { pickLanguage(false) })
+    window.AddCommand("listen", fn() void { speak(true) })
+    window.AddCommand("star", fn() void { toggleStar() })
+    window.AddCommand("phrasebook", fn() void { togglePhrasebook() })
+    window.AddCommand("export-phrasebook", fn() void { exportPhrasebook() })
+    window.AddCommand("translate-file", fn() void { translateFile() })
+    window.AddCommand("find", fn() void { findInPhrasebook() })
+    window.AddCommand("close", fn() void capture(window) { window.Window.Close() })
+}
+
+methods translateWindow {
+    fn showsBook(self) bool { self.pages.GetVisibleChildName() == "phrasebook" }
+
+    fn showsText(self) bool { self.results.GetVisibleChildName() == "text" }
+
+    fn setBusy(self, on bool) void {
+        self.busy.SetVisible(on)
+        self.busy.SetSpinning(on)
+    }
+
+    /// The translation, when it is the one on screen.
+    fn translation(self) String {
+        if !self.showsText() return ""
+        contentOf(self.targetView)
+    }
+
+    /// Writes the text without translating it.
+    fn setQuietly(self, value String) void {
+        pane.Edit(fn(&held paneState) void capture(value) {
+            held.quiet.Clear()
+            held.quiet.Push(text.Copy(value))
+        })
+        setContent(self.sourceView, value)
+    }
+}
+
+fn findInPhrasebook() void {
+    const shown = currentTranslate() else { return }
+    if shown.showsBook() {
+        shown.phraseSearch.GrabFocusEntry()
+        return
+    }
+    togglePhrasebook()
+}
+
+/// Follows a setting changed in Settings.
+fn settingChanged(key String) void {
+    if currentTranslate().IsNone() return
+    if key == "live" { syncLive() }
+    if key == "keep-history" { rebuildHistory() }
+    if key != "backend" && key != "libre-instance" && key != "lingva-instance" return
+    endTimer(pane.With(fn(held paneState) u32 { held.reload }))
+    const waiting = sit.AddTimeout(sit.PriorityDefault(), 700, fn() bool {
+        pane.Edit(fn(&held paneState) void { held.reload = 0 })
+        const used = currentBackend()
+        const chosen = config().Backend()
+        if text.Equal(used.Id, chosen) && text.Equal(used.Instance, config().InstanceFor(chosen)) return false
+        applyBackend()
+        translateNow()
+        false
+    })
+    pane.Edit(fn(&held paneState) void capture(waiting) { held.reload = waiting })
+}
+
+fn syncLanguages() void {
+    const shown = currentTranslate() else { return }
+    const source = config().Source()
+    const found = detectedLanguage()
+    var name = languageName(source)
+    if source == "auto" { name = if found != "" { i18n.Fill1(tr("%s (Detected)"), languageName(found)) } else { tr("Detect Language") } }
+    shown.sourceLanguage.label.SetLabel(name)
+    shown.targetLanguage.label.SetLabel(languageName(config().Target()))
+    syncSpeech()
+}
+
+fn syncSpeech() void {
+    const shown = currentTranslate() else { return }
+    const can = currentBackend().SupportsSpeech()
+    shown.listenSource.SetVisible(can)
+    shown.listenTarget.SetVisible(can)
+    shown.listenSource.SetSensitive(spokenSource() != "" && texts.Trim(contentOf(shown.sourceView)) != "")
+    const ready = texts.Trim(shown.translation()) != ""
+    shown.listenTarget.SetSensitive(ready)
+    shown.window.EnableCommand("listen", can && ready)
+}
+
+fn syncLive() void {
+    const shown = currentTranslate() else { return }
+    shown.translateBubble.SetVisible(!config().Live() && !shown.showsBook())
+}
+
+/// Takes the service chosen in Settings.
+fn applyBackend() void {
+    const chosen = config().ChosenBackend()
+    const instance = text.Copy(chosen.Instance)
+    var known = match translate.LoadLanguages(chosen.Id, instance) {
+        Some(found): found
+        None: translate.BuiltinLanguages()
+    }
+    translate.SortLanguages(&known)
+    const libre = chosen.Id == "libretranslate"
+    pane.Edit(fn(&held paneState) void capture($chosen, $known) {
+        held.backend = chosen
+        held.languages = known
+        const next = held.backendSerial + 1
+        held.backendSerial = next
+    })
+    syncLanguages()
+    updateCount()
+    if !libre {
+        loadLanguages()
+        return
+    }
+    const mine = backendSerial()
+    translate.LookupKey(instance, fn(key String) void capture(mine) {
+        if backendSerial() != mine return
+        pane.Edit(fn(&held paneState) void capture(key) { held.backend.ApiKey = text.Copy(key) })
+        loadLanguages()
+    })
+}
+
+fn loadLanguages() void {
+    const mine = backendSerial()
+    const chosen = currentBackend()
+    chosen.RefreshLimits(fn(limit i32) void capture(mine) {
+        if backendSerial() != mine return
+        pane.Edit(fn(&held paneState) void capture(limit) { held.backend.Limit = limit })
+        updateCount()
+    })
+    const id = text.Copy(chosen.Id)
+    const instance = text.Copy(chosen.Instance)
+    chosen.Languages(fn($result Result<col.Vec<translate.Language>, translate.TranslateProblem>) void capture($id, $instance, mine) {
+        if backendSerial() != mine return
+        match result {
+            Ok(list): {
+                if list.Len() == 0 return
+                var sorted = col.CloneVec(list)
+                translate.SortLanguages(&sorted)
+                translate.SaveLanguages(id, instance, sorted)
+                pane.Edit(fn(&held paneState) void capture($sorted) { held.languages = sorted })
+                syncLanguages()
+            }
+            Err(problem): { discard problem }
+        }
+        const shown = currentTranslate() else { return }
+        if texts.Trim(contentOf(shown.sourceView)) != "" && contentOf(shown.targetView) == "" { translateNow() }
+    })
+}
+
+fn updateCount() void {
+    const shown = currentTranslate() else { return }
+    const count = translate.Characters(contentOf(shown.sourceView))
+    const limit = currentBackend().CharLimit()
+    if limit > 0 && count > limit { shown.count.AddCssClass("error") } else { shown.count.RemoveCssClass("error") }
+    if limit > 0 {
+        shown.count.SetLabel(i18n.Fill2(tr("%d / %d"), translate.Number(count), translate.Number(limit)))
+        return
+    }
+    shown.count.SetLabel(i18n.Fill1(translate.TrN("%d character", "%d characters", count), translate.Number(count)))
+}
+
+/// Tells whether the text was written by the window itself, and not typed.
+fn wroteQuietly(words String) bool {
+    pane.Edit(fn(&held paneState) bool capture(words) {
+        if held.quiet.Len() == 0 return false
+        if text.Equal(col.At(held.quiet, 0), words) return true
+        held.quiet.Clear()
+        false
+    })
+}
+
+fn sourceChanged() void {
+    const shown = currentTranslate() else { return }
+    const words = contentOf(shown.sourceView)
+    shown.sourcePlaceholder.SetVisible(words == "")
+    updateCount()
+    syncSpeech()
+    if wroteQuietly(words) return
+    if texts.Trim(words) == "" {
+        cancelPending()
+        showResult("", "")
+        return
+    }
+    if !config().Live() return
+    endDebounce()
+    const waiting = sit.AddTimeout(sit.PriorityDefault(), 650, fn() bool {
+        pane.Edit(fn(&held paneState) void { held.debounce = 0 })
+        runTranslation()
+        false
+    })
+    pane.Edit(fn(&held paneState) void capture(waiting) { held.debounce = waiting })
+}
+
+fn cancelPending() void {
+    endDebounce()
+    discard nextSerial()
+    setLast("")
+    const shown = currentTranslate() else { return }
+    shown.setBusy(false)
+}
+
+fn translateNow() void {
+    endDebounce()
+    setLast("")
+    runTranslation()
+}
+
+fn showResult(words String, note String) void {
+    const shown = currentTranslate() else { return }
+    setContent(shown.targetView, words)
+    shown.targetPlaceholder.SetVisible(words == "")
+    shown.provider.SetLabel(note)
+    shown.results.SetVisibleChildName("text")
+    shown.copy.SetSensitive(words != "")
+    syncSpeech()
+    syncStar()
+}
+
+fn runTranslation() void {
+    const shown = currentTranslate() else { return }
+    const words = contentOf(shown.sourceView)
+    if texts.Trim(words) == "" {
+        showResult("", "")
+        return
+    }
+    const key = requestKey(words)
+    if shown.showsText() && pane.With(fn(held paneState) bool capture(key) { text.Equal(held.last, key) }) return
+    const chosen = currentBackend()
+    const limit = chosen.CharLimit()
+    if limit > 0 && translate.Characters(words) > limit {
+        showProblem(translate.NewProblem(.TooLong, i18n.Fill2(
+            tr("%s accepts up to %d characters at a time. Shorten the text or choose another service in Settings."), chosen.Title(), translate.Number(limit))))
+        return
+    }
+    const source = config().Source()
+    const target = config().Target()
+    if source == target {
+        showResult(words, "")
+        return
+    }
+    const mine = nextSerial()
+    shown.setBusy(true)
+    if contentOf(shown.targetView) == "" || !shown.showsText() { shown.results.SetVisibleChildName("loading") }
+    const asked = text.Copy(words)
+    const kept = text.Copy(key)
+    const used = chosen.Clone()
+    chosen.Translate(words, source, target, fn($result Result<translate.Translation, translate.TranslateProblem>) void
+        capture($asked, $kept, $source, $target, $used, mine) {
+        if !isCurrent(mine) return
+        const found = result else problem {
+            if !translate.MayFallBack(config().Fallback(), used, problem, asked) {
+                showProblem(problem)
+                return
+            }
+            translateElsewhere(asked, kept, source, target, used, problem, mine)
+            return
+        }
+        const note = i18n.Fill1(tr("Translated by %s"), used.ServiceName())
+        finishTranslation(asked, kept, found, note)
+    })
+}
+
+/// Asks MyMemory for a translation the chosen service could not give.
+fn translateElsewhere(words String, key String, source String, target String, used translate.Backend, first translate.TranslateProblem, serial u32) void {
+    const asked = text.Copy(words)
+    const kept = text.Copy(key)
+    const name = used.ServiceName()
+    const reason = first.Clone()
+    translate.NewBackend("mymemory").Translate(words, source, target, fn($result Result<translate.Translation, translate.TranslateProblem>) void
+        capture($asked, $kept, $name, $reason, serial) {
+        if !isCurrent(serial) return
+        match result {
+            Ok(found): finishTranslation(asked, kept, found, i18n.Fill1(tr("Translated by MyMemory because %s is unavailable"), name))
+            Err(problem): {
+                discard problem
+                showProblem(reason)
+            }
+        }
+    })
+}
+
+fn finishTranslation(words String, key String, found translate.Translation, note String) void {
+    const shown = currentTranslate() else { return }
+    shown.setBusy(false)
+    setLast(key)
+    if config().Source() == "auto" && found.Detected != "" && found.Detected != "auto" { setDetected(found.Detected) }
+    showResult(found.Text, note)
+    syncLanguages()
+    queueHistory(words, found.Text)
+}
+
+/// The seconds since 1970.
+fn nowSeconds() i64 { gio.GetRealTime() / 1000000 }
+
+fn queueHistory(words String, translation String) void {
+    if !config().KeepHistory() return
+    endTimer(pane.With(fn(held paneState) u32 { held.remember }))
+    const entry = translate.NewHistoryEntry(currentSource(), config().Target(), texts.Trim(words), texts.Trim(translation), 0)
+    const waiting = sit.AddTimeoutSeconds(sit.PriorityDefault(), 2, fn() bool capture($entry) {
+        pane.Edit(fn(&held paneState) void { held.remember = 0 })
+        var added = entry.Clone()
+        added.Time = nowSeconds()
+        history().Add(added)
+        false
+    })
+    pane.Edit(fn(&held paneState) void capture(waiting) { held.remember = waiting })
+}
+
+fn showProblem(problem translate.TranslateProblem) void {
+    const shown = currentTranslate() else { return }
+    shown.setBusy(false)
+    const chosen = currentBackend()
+    var title = tr("Translation Failed")
+    if problem.Is(.Offline) { title = tr("You Are Offline") }
+    if problem.Is(.Unreachable) { title = tr("Service Unavailable") }
+    if problem.Is(.RateLimited) { title = tr("Too Many Requests") }
+    if problem.Is(.Auth) { title = if chosen.ApiKey == "" { tr("API Key Needed") } else { tr("API Key Refused") } }
+    if problem.Is(.TooLong) { title = tr("Text Too Long") }
+    shown.problem.SetTitle(title)
+    shown.problem.SetDescription(problem.Message)
+    shown.problemSettings.SetVisible(problem.IsService())
+    shown.problemKey.SetVisible(problem.Is(.Auth) && chosen.Id == "libretranslate")
+    shown.provider.SetLabel("")
+    shown.copy.SetSensitive(false)
+    shown.results.SetVisibleChildName("error")
+    syncStar()
+    syncSpeech()
+}
+
+fn pickLanguage(forSource bool) void {
+    const shown = currentTranslate() else { return }
+    const anchor = if forSource { shown.sourceLanguage.button } else { shown.targetLanguage.button }
+    const current = if forSource { config().Source() } else { config().Target() }
+    showLanguages(anchor, knownLanguages(), forSource && currentBackend().SupportsDetection(), current, fn(code String) void capture(forSource) {
+        const source = config().Source()
+        const target = config().Target()
+        if forSource {
+            if text.Equal(code, target) && source != "auto" { config().SetTarget(source) }
+            config().SetSource(code)
+            if code != "auto" { setDetected("") }
+        } else {
+            if text.Equal(code, source) { config().SetSource(target) }
+            config().SetTarget(code)
+        }
+        syncLanguages()
+        translateNow()
+    })
+}
+
+fn swapLanguages() void {
+    const shown = currentTranslate() else { return }
+    const source = spokenSource()
+    if source == "" {
+        showToast(tr("Choose the language of the text first"))
+        return
+    }
+    const translated = shown.translation()
+    config().SetSource(config().Target())
+    config().SetTarget(source)
+    setDetected("")
+    syncLanguages()
+    if translated != "" {
+        shown.setQuietly(translated)
+        shown.sourcePlaceholder.SetVisible(false)
+    }
+    translateNow()
+}
+
+fn copyText(value String) void {
+    const shown = currentTranslate() else { return }
+    shown.window.Window.GetClipboard().SetText(value)
+    showToast(tr("Translation copied"))
+}
+
+fn copyResult() void {
+    const shown = currentTranslate() else { return }
+    const words = shown.translation()
+    if words == "" return
+    copyText(words)
+}
+
+fn shareResult() void {
+    const shown = currentTranslate() else { return }
+    const words = shown.translation()
+    if words == "" return
+    discard services.ShareText(shown.window.Window, words, tr("Translation"))
+}
+
+fn pasteText() void {
+    const shown = currentTranslate() else { return }
+    shown.window.Window.GetClipboard().ReadTextAsync(.None, fn(clipboard sit.Clipboard, $result sit.ClipboardReadResult) void capture(shown) {
+        const words = clipboard.ReadTextFinish($result) else problem {
+            discard problem
+            showToast(tr("There is no text to paste"))
+            return
+        }
+        if words == "" return
+        shown.sourceView.GetBuffer().InsertAtCursor(words, -1)
+        discard shown.sourceView.GrabFocus()
+    })
+}
+
+fn clearText() void {
+    const shown = currentTranslate() else { return }
+    setContent(shown.sourceView, "")
+    setDetected("")
+    syncLanguages()
+    discard shown.sourceView.GrabFocus()
+}
+
+/// Reads the text or its translation aloud.
+fn speak(translation bool) void {
+    const shown = currentTranslate() else { return }
+    const chosen = currentBackend()
+    if !chosen.SupportsSpeech() return
+    const words = if translation { contentOf(shown.targetView) } else { contentOf(shown.sourceView) }
+    const language = if translation { config().Target() } else { spokenSource() }
+    if texts.Trim(words) == "" || language == "" return
+    const button = if translation { shown.listenTarget } else { shown.listenSource }
+    button.SetSensitive(false)
+    chosen.Speak(words, language, fn($result Result<own bytes.Bytes, translate.TranslateProblem>) void capture(button) {
+        if button.IsAlive() { button.SetSensitive(true) }
+        match result {
+            Ok(sound): playSpeech(sound)
+            Err(problem): showToast(problem.Message)
+        }
+    })
+}
+
+fn playSpeech(sound bytes.Bytes) void {
+    var before Option<sinty.SoundPlayback> = .None
+    const turn = pane.Edit(fn(&held paneState) u32 capture(&before) {
+        before = replace held.player with .None
+        const next = held.speech + 1
+        held.speech = next
+        next % 2
+    })
+    match before {
+        Some(found): found.Stop()
+        None: {}
+    }
+    const folder = gio.BuildFilename(gio.XdgUserCacheDir(), "singularity-translate")
+    discard sinty.MakePrivateFolder(folder)
+    const path = gio.BuildFilename(folder, if turn == 1 { "speech-1.mp3" } else { "speech-0.mp3" })
+    gio.FileSetContents(path, sound) else problem {
+        showToast(problem.Message)
+        return
+    }
+    const started = sinty.PlaySoundFile(path, false, fn(reason String) void {
+        discard reason
+        showToast(tr("Couldn't play the speech"))
+    })
+    pane.Edit(fn(&held paneState) void capture($started) { held.player = .Some($started) })
+}
+
+fn toggleHistory() void {
+    const shown = currentTranslate() else { return }
+    shown.window.SetSidebarVisible(!shown.window.SidebarVisible())
+}
+
+fn firstLine(value String) String {
+    const lines = texts.Split(value, 10)
+    if lines.Len() == 0 return ""
+    lines.At(0)
+}
+
+fn rebuildHistory() void {
+    const shown = currentTranslate() else { return }
+    const box = shown.history.Content
+    sinty.ClearBox(box)
+    box.Append(sinty.NewSidebarSectionLabel(tr("History")))
+    const items = history().Items()
+    if items.Len() == 0 {
+        const empty = sit.NewLabel(if config().KeepHistory() { tr("No translations") } else { tr("History is turned off in Settings") })
+        empty.AddCssClass("dim-label")
+        empty.AddCssClass("caption")
+        empty.SetWrap(true)
+        empty.SetXalign(0.0)
+        empty.SetMarginStart(12)
+        empty.SetMarginEnd(12)
+        empty.SetMarginTop(6)
+        box.Append(empty)
+        return
+    }
+    items.Each(fn(index i32, entry translate.HistoryEntry) void capture(box) {
+        discard index
+        box.Append(historyRow(entry))
+    })
+    const clear = sinty.NewSidebarRow("user-trash-symbolic", tr("Clear History"))
+    clear.Button.SetMarginTop(8)
+    discard clear.Button.OnClicked(fn() void { confirmClearHistory() })
+    box.Append(clear.Button)
+}
+
+fn historyRow(entry translate.HistoryEntry) sit.Button {
+    const row = sinty.NewSidebarRow("document-open-recent-symbolic", firstLine(entry.Text))
+    row.Button.SetTooltipText(entry.Text + "\n" + entry.Translation + "\n\n" + languageName(entry.Source) + ": " + languageName(entry.Target))
+    const opened = entry.Clone()
+    discard row.Button.OnClicked(fn() void capture($opened) { restoreEntry(opened, false) })
+    const right = sit.NewGestureClick()
+    right.SetButton(3)
+    const button = row.Button
+    const chosen = entry.Clone()
+    discard right.OnPressed(fn(count i32, x f64, y f64) void capture(button, $chosen) {
+        discard count
+        showHistoryMenu(button, chosen, x, y)
+    })
+    button.AddController(right)
+    button
+}
+
+fn showHistoryMenu(anchor sit.Button, entry translate.HistoryEntry, x f64, y f64) void {
+    const menu = sinty.NewContextMenu(anchor)
+    menu.PointAt(sinty.TruncateToInt(x), sinty.TruncateToInt(y))
+    const opened = entry.Clone()
+    menu.AddItem(tr("Open"), "document-open-symbolic", fn() void capture($opened) { restoreEntry(opened, false) })
+    const translation = text.Copy(entry.Translation)
+    menu.AddItem(tr("Copy Translation"), "edit-copy-symbolic", fn() void capture($translation) { copyText(translation) })
+    menu.AddSeparator()
+    const dropped = entry.Clone()
+    menu.AddStyledItem(tr("Remove"), "user-trash-symbolic", "destructive", fn() void capture($dropped) { history().Remove(dropped) })
+    menu.Popup()
+}
+
+/// Shows a kept translation again.
+fn restoreEntry(entry translate.HistoryEntry, saved bool) void {
+    const shown = currentTranslate() else { return }
+    cancelPending()
+    config().SetSource(entry.Source)
+    config().SetTarget(entry.Target)
+    setDetected("")
+    shown.setQuietly(entry.Text)
+    shown.sourcePlaceholder.SetVisible(entry.Text == "")
+    updateCount()
+    setLast(requestKey(entry.Text))
+    showResult(entry.Translation, if saved && entry.Time > 0 { tr("From your phrasebook") } else { tr("From your history") })
+    syncLanguages()
+}
+
+fn confirmClearHistory() void {
+    const shown = currentTranslate() else { return }
+    if history().Items().Len() == 0 return
+    const dialog = sinty.NewConfirmDialog(shown.window.Window, tr("Clear History?"), "user-trash-symbolic",
+        tr("Clears recent translations."), tr("Clear"), .Destructive)
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void { if response == .Primary { history().Clear() } })
+    dialog.Present()
+}
+
+fn askApiKey() void {
+    const shown = currentTranslate() else { return }
+    const instance = config().LibreInstance()
+    const dialog = sinty.NewConfirmDialog(shown.window.Window, tr("LibreTranslate API Key"), "dev.sinty.translate",
+        i18n.Fill1(tr("Stored in the keyring. Leave empty to remove the %s key."), translate.HostOf(instance)), tr("Save"), .Suggested)
+    const group = sinty.NewPreferencesGroup("")
+    const key = sinty.NewPasswordRow(tr("API Key"), "")
+    group.AddRow(key.Row)
+    dialog.CustomArea().Append(group.Root)
+    keepStoredKey("")
+    translate.LookupKey(instance, fn(found String) void capture(key) {
+        keepStoredKey(found)
+        if key.Row.IsAlive() && key.Text() == "" { key.SetText(found) }
+    })
+    dialog.OnResponse(fn(response sinty.ConfirmResponse) void capture(key, $instance) {
+        if response != .Primary return
+        const typed = texts.Trim(key.Text())
+        if text.Equal(typed, storedKey()) return
+        translate.StoreKey(instance, typed, fn(stored bool) void {
+            if !stored { showToast(tr("Can't save the API key to the keyring")) }
+            applyBackend()
+            translateNow()
+        })
+    })
+    dialog.Present()
+    discard key.GrabFocus()
+}
+
+@threadlocal
+var keptKey String = ""
+
+fn keepStoredKey(value String) void { keptKey.Edit(fn(&held String) void capture(value) { held = text.Copy(value) }) }
+
+fn storedKey() String { keptKey.With(fn(held String) String { text.Copy(held) }) }
+
+fn syncStar() void {
+    const shown = currentTranslate() else { return }
+    const words = texts.Trim(contentOf(shown.sourceView))
+    const translation = texts.Trim(shown.translation())
+    const can = words != "" && translation != ""
+    shown.star.SetSensitive(can)
+    shown.window.EnableCommand("star", can)
+    shown.window.EnableCommand("copy-translation", translation != "")
+    const saved = can && phrasebook().Find(currentSource(), config().Target(), words).IsSome()
+    shown.star.SetIconName(if saved { "starred-symbolic" } else { "non-starred-symbolic" })
+    const tip = if saved { tr("Remove from Phrasebook") } else { tr("Add to Phrasebook") }
+    shown.star.SetTooltipText(tip + " (Ctrl+D)")
+    sinty.SetAccessibleLabel(shown.star, tip)
+}
+
+fn toggleStar() void {
+    const shown = currentTranslate() else { return }
+    const words = texts.Trim(contentOf(shown.sourceView))
+    const translation = texts.Trim(shown.translation())
+    if words == "" || translation == "" return
+    match phrasebook().Find(currentSource(), config().Target(), words) {
+        Some(existing): {
+            phrasebook().Remove(existing)
+            showToast(tr("Removed from the phrasebook"))
+        }
+        None: {
+            discard phrasebook().Add(currentSource(), config().Target(), words, translation, nowSeconds())
+            showToast(tr("Added to the phrasebook"))
+        }
+    }
+}
+
+fn phrasebookChanged() void {
+    rebuildPhrasebook()
+    syncStar()
+    const shown = currentTranslate() else { return }
+    shown.window.EnableCommand("export-phrasebook", phrasebook().Items().Len() > 0)
+}
+
+fn syncMode() void {
+    const shown = currentTranslate() else { return }
+    const book = shown.showsBook()
+    const filled = phrasebook().Items().Len() > 0
+    shown.phraseSearch.Root.SetVisible(book)
+    shown.exportBubble.SetVisible(book)
+    shown.exportBubble.SetSensitive(filled)
+    shown.window.EnableCommand("export-phrasebook", filled)
+    shown.swapBubble.SetVisible(!book)
+    shown.historyBubble.SetVisible(!book)
+    shown.phraseBubble.SetIconName(if book { "go-previous-symbolic" } else { "user-bookmarks-symbolic" })
+    shown.phraseBubble.SetTooltipText(if book { tr("Back to Translation (Ctrl+B)") } else { tr("Phrasebook (Ctrl+B)") })
+    syncLive()
+}
+
+fn togglePhrasebook() void {
+    const shown = currentTranslate() else { return }
+    const book = !shown.showsBook()
+    shown.pages.SetVisibleChildName(if book { "phrasebook" } else { "translate" })
+    if book {
+        shown.window.SetSidebarVisible(false)
+        shown.phraseSearch.GrabFocusEntry()
+    } else {
+        shown.phraseSearch.Clear()
+        discard shown.sourceView.GrabFocus()
+    }
+    syncMode()
+}
+
+/// The phrases of a pair of languages.
+struct phraseGroup implements col.Cloner<phraseGroup> {
+    pair String
+    group sinty.PreferencesGroup
+
+    fn Clone(self) phraseGroup { phraseGroup { pair = text.Copy(self.pair) group = self.group } }
+}
+
+fn rebuildPhrasebook() void {
+    const shown = currentTranslate() else { return }
+    const total = phrasebook().Items().Len()
+    sinty.ClearBox(shown.phrases.list)
+    shown.exportBubble.SetSensitive(total > 0)
+    const found = phrasebook().Search(phraseQuery())
+    if found.Len() == 0 {
+        shown.phrases.stack.SetVisibleChildName(if total == 0 { "none" } else { "empty" })
+        return
+    }
+    shown.phrases.stack.SetVisibleChildName("list")
+    const list = shown.phrases.list
+    var groups = col.NewVec<phraseGroup>()
+    found.Each(fn(index i32, entry translate.HistoryEntry) void capture(list, &groups) {
+        discard index
+        groupFor(entry, list, &groups).AddRow(phraseRow(entry).Row)
+    })
+}
+
+fn groupFor(entry translate.HistoryEntry, list sit.Box, &groups col.Vec<phraseGroup>) sinty.PreferencesGroup {
+    const pair = entry.Source + "|" + entry.Target
+    var index = 0
+    while index < groups.Len() {
+        const known = col.At(groups, index)
+        if text.Equal(known.pair, pair) return known.group
+        index += 1
+    }
+    const made = sinty.NewPreferencesGroup(i18n.Fill2(tr("%s to %s"), languageName(entry.Source), languageName(entry.Target)))
+    list.Append(made.Root)
+    groups.Push(phraseGroup { pair = pair group = made })
+    made
+}
+
+fn rowButton(icon String, tooltip String, label String) sit.Button {
+    const button = sit.NewButtonFromIconName(icon)
+    button.AddCssClass("flat")
+    button.AddCssClass("circular")
+    button.SetValign(.Center)
+    button.SetTooltipText(tooltip)
+    sinty.SetAccessibleLabel(button, label)
+    button
+}
+
+fn phraseRow(entry translate.HistoryEntry) sinty.ActionRow {
+    const row = sinty.NewActionRow(entry.Text, entry.Translation)
+    row.Row.SetTooltipText(entry.Text + "\n\n" + entry.Translation)
+    const copy = rowButton("edit-copy-symbolic", tr("Copy Translation"), tr("Copy Translation"))
+    const translation = text.Copy(entry.Translation)
+    discard copy.OnClicked(fn() void capture($translation) { copyText(translation) })
+    row.AddSuffix(copy)
+    const remove = rowButton("user-trash-symbolic", tr("Remove"), tr("Remove from Phrasebook"))
+    const dropped = entry.Clone()
+    discard remove.OnClicked(fn() void capture($dropped) { phrasebook().Remove(dropped) })
+    row.AddSuffix(remove)
+    const opened = entry.Clone()
+    row.OnActivated(fn() void capture($opened) {
+        togglePhrasebook()
+        restoreEntry(opened, true)
+    })
+    row
+}
+
+fn exportPhrasebook() void {
+    const shown = currentTranslate() else { return }
+    if phrasebook().Items().Len() == 0 {
+        showToast(tr("The phrasebook is empty"))
+        return
+    }
+    const dialog = sit.NewFileDialog()
+    dialog.SetTitle(tr("Export Phrasebook"))
+    dialog.SetInitialName(tr("Phrasebook") + ".csv")
+    dialog.SaveAsync(.Some(shown.window.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void {
+        const path = asked.SaveFinish($result) else problem {
+            discard problem
+            return
+        }
+        const table = bytes.FromText(phrasebook().ToCsv(knownLanguages()))
+        gio.FileSetContents(path, table) else problem {
+            showMessage(tr("Could Not Export"), problem.Message)
+            return
+        }
+        showToast(tr("Phrasebook exported"))
+    })
+}
+
+fn showMessage(title String, message String) void {
+    const shown = currentTranslate() else { return }
+    sinty.NewMessageDialog(shown.window.Window, title, "dialog-error", message, "").Present()
+}
+
+fn translateFile() void {
+    const shown = currentTranslate() else { return }
+    const dialog = sit.NewFileDialog()
+    dialog.SetTitle(tr("Translate a File"))
+    const filter = sit.NewFileFilter()
+    filter.SetName(tr("Text and Markdown Files"))
+    filter.AddPattern("*.txt")
+    filter.AddPattern("*.md")
+    filter.AddPattern("*.markdown")
+    filter.AddMimeType("text/plain")
+    filter.AddMimeType("text/markdown")
+    dialog.SetFilters([filter])
+    dialog.OpenAsync(.Some(shown.window.Window), .None, fn(asked sit.FileDialog, $result sit.FileDialogResult) void {
+        const path = asked.OpenFinish($result) else problem {
+            discard problem
+            return
+        }
+        openDocument(path)
+    })
+}
+
+/// Shows a text with its translation, as the search and other programs ask.
+fn showInWindow(words String, translation String, source String, target String) void {
+    const shown = mainWindow()
+    if shown.showsBook() { togglePhrasebook() }
+    restoreEntry(translate.NewHistoryEntry(source, target, words, translation, 0), false)
+    discard shown.sourceView.GrabFocus()
+}
+
+fn saveMigration() sinty.Variant {
+    var kept = sinty.NewVariantBuilder("a{sv}")
+    const shown = currentTranslate() else { return kept.End() }
+    kept.AddEntry("view", sinty.VariantText(shown.pages.GetVisibleChildName()))
+    kept.AddEntry("history", sinty.VariantBool(shown.window.SidebarVisible()))
+    kept.AddEntry("source", sinty.VariantText(config().Source()))
+    kept.AddEntry("target", sinty.VariantText(config().Target()))
+    kept.AddEntry("detected", sinty.VariantText(detectedLanguage()))
+    kept.AddEntry("text", sinty.VariantText(contentOf(shown.sourceView)))
+    kept.AddEntry("result", sinty.VariantText(shown.results.GetVisibleChildName()))
+    kept.AddEntry("translation", sinty.VariantText(contentOf(shown.targetView)))
+    kept.AddEntry("note", sinty.VariantText(shown.provider.GetLabel()))
+    kept.End()
+}
+
+fn restoreMigration(data sinty.Variant) void {
+    const shown = currentTranslate() else { return }
+    const source = data.LookupText("source", config().Source())
+    const target = data.LookupText("target", config().Target())
+    const words = data.LookupText("text", "")
+    cancelPending()
+    if !text.Equal(config().Source(), source) { config().SetSource(source) }
+    if !text.Equal(config().Target(), target) { config().SetTarget(target) }
+    setDetected(data.LookupText("detected", ""))
+    shown.setQuietly(words)
+    shown.sourcePlaceholder.SetVisible(words == "")
+    updateCount()
+    setLast(requestKey(words))
+    showResult(data.LookupText("translation", ""), data.LookupText("note", ""))
+    syncLanguages()
+    if data.LookupText("result", "text") != "text" && texts.Trim(words) != "" { translateNow() }
+    const page = data.LookupText("view", "")
+    if page != "" && !text.Equal(page, shown.pages.GetVisibleChildName()) { togglePhrasebook() }
+    shown.window.SetSidebarVisible(data.LookupBool("history", shown.window.SidebarVisible()))
+}
+
+fn showToast(words String) void {
+    const shown = currentTranslate() else { return }
+    shown.toast.SetLabel(words)
+    shown.toast.SetVisible(true)
+    endTimer(pane.With(fn(held paneState) u32 { held.toast }))
+    const label = shown.toast
+    const waiting = sit.AddTimeout(sit.PriorityDefault(), 2500, fn() bool capture(label) {
+        pane.Edit(fn(&held paneState) void { held.toast = 0 })
+        if label.IsAlive() { label.SetVisible(false) }
+        false
+    })
+    pane.Edit(fn(&held paneState) void capture(waiting) { held.toast = waiting })
+}

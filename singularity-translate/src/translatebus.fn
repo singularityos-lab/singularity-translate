@@ -1,0 +1,36 @@
+package main
+
+import sinty
+import sit
+import std.text
+
+struct busExport {
+    exported Option<own sinty.Export>
+}
+
+@threadlocal
+var translateExport busExport = busExport { exported = .None }
+
+fn translateXml() String {
+    "<node><interface name=\"dev.sinty.Translate1\"><method name=\"Translate\">" +
+    "<arg type=\"s\" name=\"text\" direction=\"in\"/></method></interface></node>"
+}
+
+/// Lets other programs open a text in Translate.
+fn exportTranslate(bus sinty.Bus) void {
+    const made = bus.Export("/dev/sinty/translate/Translate", translateXml(), "dev.sinty.Translate1", fn(call sinty.Invocation, parameters sinty.Variant) void {
+        if !text.Equal(call.Method, "Translate") {
+            call.FailUnknownMethod()
+            return
+        }
+        showInWindow(parameters.At(0).Text(), "", "auto", config().Target())
+        call.ReturnEmpty()
+    }) else problem {
+        sit.Warning("", "translate: " + problem)
+        return
+    }
+    var pending Option<own sinty.Export> = .Some($made)
+    translateExport.Edit(fn(&held busExport) void capture(&pending) { held.exported = replace pending with .None })
+}
+
+fn withdrawTranslate() void { translateExport.Edit(fn(&held busExport) void { held.exported = .None }) }

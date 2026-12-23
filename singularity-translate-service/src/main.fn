@@ -1,0 +1,173 @@
+package main
+
+import singularity.translate as translate
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sit
+import std.text
+import texts
+
+/// The seconds without a request after which the service ends.
+fn idleSeconds() u32 { 120 }
+
+struct serviceState {
+    running bool
+    status i32
+    idle u32
+    exported Option<own sinty.Export>
+}
+
+@threadlocal
+var state serviceState = serviceState { running = true status = 0 idle = 0 exported = .None }
+
+fn stop(status i32) void {
+    state.Edit(fn(&held serviceState) void capture(status) {
+        held.running = false
+        held.status = status
+    })
+}
+
+/// Starts the wait for the end again.
+fn touch() void {
+    const armed = state.With(fn(held serviceState) u32 { held.idle })
+    if armed != 0 { discard sit.RemoveSource(armed) }
+    const source = sit.AddTimeoutSeconds(sit.PriorityDefault(), idleSeconds(), fn() bool {
+        state.Edit(fn(&held serviceState) void { held.idle = 0 })
+        stop(0)
+        false
+    })
+    state.Edit(fn(&held serviceState) void capture(source) { held.idle = source })
+}
+
+fn serviceXml() String {
+    "<node><interface name=\"dev.sinty.TranslateService\"><method name=\"Translate\">" +
+    "<arg type=\"s\" name=\"text\" direction=\"in\"/><arg type=\"s\" name=\"source\" direction=\"in\"/>" +
+    "<arg type=\"s\" name=\"target\" direction=\"in\"/><arg type=\"s\" name=\"translation\" direction=\"out\"/>" +
+    "<arg type=\"s\" name=\"detected\" direction=\"out\"/><arg type=\"s\" name=\"provider\" direction=\"out\"/></method>" +
+    "<method name=\"Languages\"><arg type=\"as\" name=\"result\" direction=\"out\"/></method>" +
+    "<method name=\"LanguageNames\"><arg type=\"a{ss}\" name=\"result\" direction=\"out\"/></method>" +
+    "<method name=\"DefaultTarget\"><arg type=\"s\" name=\"result\" direction=\"out\"/></method></interface></node>"
+}
+
+fn answer(translation String, detected String, provider String) sinty.Variant {
+    sinty.VariantTuple3(sinty.VariantText(translation), sinty.VariantText(detected), sinty.VariantText(provider))
+}
+
+fn languageCodes() sinty.Variant {
+    var codes = texts.NewList()
+    translate.BuiltinLanguages().Each(fn(index i32, known translate.Language) void capture(&codes) {
+        discard index
+        codes.Append(text.Copy(known.Code))
+    })
+    sinty.VariantTuple1(sinty.VariantStrings(codes))
+}
+
+fn languageNames() sinty.Variant {
+    var names = sinty.NewVariantBuilder("a{ss}")
+    translate.BuiltinLanguages().Each(fn(index i32, known translate.Language) void capture(&names) {
+        discard index
+        names.AddPlainEntry(known.Code, sinty.VariantText(known.Name))
+    })
+    sinty.VariantTuple1(names.End())
+}
+
+/// Translates with the service chosen in Settings, or with MyMemory when it may stand in.
+fn answerTranslation(config translate.Config, value String, source String, target String, $done fn($Result<sinty.Variant, String>) void) void {
+    if texts.Trim(value) == "" {
+        done(.Ok(answer("", "", "")))
+        return
+    }
+    const from = if texts.Trim(source) != "" { texts.Trim(source) } else { "auto" }
+    const to = if texts.Trim(target) != "" { texts.Trim(target) } else { config.Target() }
+    if text.Equal(from, to) {
+        done(.Ok(answer(value, from, "")))
+        return
+    }
+    const words = text.Copy(value)
+    const fallback = config.Fallback()
+    config.ReadyBackend(fn($backend translate.Backend) void capture($done, $words, $from, $to, fallback) {
+        const limit = backend.CharLimit()
+        if limit > 0 && translate.Characters(words) > limit {
+            const told = i18n.Fill2(translate.Tr("%s accepts up to %d characters at a time."), backend.Title(), translate.Number(limit))
+            done(.Err(told))
+            return
+        }
+        const chosen = backend.Clone()
+        const asked = text.Copy(words)
+        const source = text.Copy(from)
+        const target = text.Copy(to)
+        backend.Translate(words, from, to, fn($result Result<translate.Translation, translate.TranslateProblem>) void
+            capture($done, $chosen, $asked, $source, $target, fallback) {
+            const found = result else problem {
+                if !translate.MayFallBack(fallback, chosen, problem, asked) {
+                    done(.Err(text.Copy(problem.Message)))
+                    return
+                }
+                const from = text.Copy(source)
+                translate.NewBackend("mymemory").Translate(asked, source, target,
+                    fn($result Result<translate.Translation, translate.TranslateProblem>) void capture($done, $from) {
+                        match result {
+                            Ok(found): done(.Ok(answer(found.Text, detectedOr(found, from), "MyMemory")))
+                            Err(problem): done(.Err(text.Copy(problem.Message)))
+                        }
+                    })
+                return
+            }
+            done(.Ok(answer(found.Text, detectedOr(found, source), chosen.ServiceName())))
+        })
+    })
+}
+
+fn detectedOr(found translate.Translation, source String) String {
+    if found.Detected != "" return text.Copy(found.Detected)
+    text.Copy(source)
+}
+
+fn serve(call sinty.Invocation, parameters sinty.Variant) void {
+    if text.Equal(call.Method, "Languages") {
+        touch()
+        call.Return(languageCodes())
+        return
+    }
+    if text.Equal(call.Method, "LanguageNames") {
+        touch()
+        call.Return(languageNames())
+        return
+    }
+    const config = translate.OpenConfig()
+    if text.Equal(call.Method, "DefaultTarget") {
+        touch()
+        call.Return(sinty.VariantTuple1(sinty.VariantText(config.Target())))
+        return
+    }
+    if !text.Equal(call.Method, "Translate") {
+        call.FailUnknownMethod()
+        return
+    }
+    touch()
+    answerTranslation(config, parameters.At(0).Text(), parameters.At(1).Text(), parameters.At(2).Text(), call.DeferReply())
+}
+
+fn main(args [String]) i32 {
+    discard args
+    i18n.SetLocale("singularity-translate", i18n.ProgramLocaleDirectory())
+    discard translate.NewConfig()
+    const bus = sinty.SessionBusResult() else problem {
+        print("translate-service: " + problem)
+        return 1
+    }
+    const exported = bus.Export(translate.ServicePath(), serviceXml(), translate.ServiceName(), fn(call sinty.Invocation, parameters sinty.Variant) void {
+        serve(call, parameters)
+    }) else problem {
+        print("translate-service: " + problem)
+        return 1
+    }
+    var pending Option<own sinty.Export> = .Some($exported)
+    state.Edit(fn(&held serviceState) void capture(&pending) { held.exported = replace pending with .None })
+    discard bus.OwnNameWith(translate.ServiceName(), 4, fn() void { stop(1) })
+    touch()
+    while state.With(fn(held serviceState) bool { held.running }) { discard sit.Iterate(true) }
+    state.Edit(fn(&held serviceState) void { held.exported = .None })
+    state.With(fn(held serviceState) i32 { held.status })
+}

@@ -1,2 +1,12 @@
 option('iride', type: 'feature', value: 'disabled',
   description: 'Compile the Iride icon next to its SVG')
+option('foundation_binary', type: 'string', value: '',
+  description: 'Install this Foundation build of Translate')
+option('foundation_service', type: 'string', value: '',
+  description: 'Install this Foundation build of the translation service')
+option('foundation_widget', type: 'string', value: '',
+  description: 'Install this Foundation build of the overview widget')
+option('foundation_tile', type: 'string', value: '',
+  description: 'Install this Foundation build of the quick settings tile')
+option('legacy_vala', type: 'boolean', value: false,
+  description: 'Build the legacy Vala implementation for comparison')

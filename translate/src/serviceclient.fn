@@ -1,0 +1,69 @@
+package singularity.translate
+
+import sinty
+import sinty.collections as col
+import std.text
+
+fn ServiceName() String { "dev.sinty.TranslateService" }
+
+fn ServicePath() String { "/dev/sinty/TranslateService" }
+
+fn askService(method String, parameters sinty.Variant, limit i32, $done fn($Result<sinty.Variant, String>) void) void {
+    const bus = sinty.SessionBusResult() else problem {
+        done(.Err($problem))
+        return
+    }
+    bus.Call(ServiceName(), ServicePath(), ServiceName(), method, parameters, limit,
+        fn(reply Option<sinty.Variant>, message String) void capture($done) {
+            match reply {
+                Some(value): done(.Ok(value.Copy()))
+                None: done(.Err(sinty.StripRemoteError(message)))
+            }
+        })
+}
+
+/// Asks the background service for a translation.
+fn TranslateWithService(value String, source String, target String, $done fn($Result<Translation, String>) void) void {
+    const parameters = sinty.VariantTuple3(sinty.VariantText(value), sinty.VariantText(source), sinty.VariantText(target))
+    askService("Translate", parameters, 30000, fn($result Result<sinty.Variant, String>) void capture($done) {
+        match result {
+            Ok(reply): {
+                var made = NewTranslation(reply.At(0).Text())
+                made.Detected = reply.At(1).Text()
+                made.Provider = reply.At(2).Text()
+                done(.Ok($made))
+            }
+            Err(message): done(.Err($message))
+        }
+    })
+}
+
+/// Asks the background service for the languages it knows.
+fn ServiceLanguageNames($done fn($Result<col.Vec<Language>, String>) void) void {
+    askService("LanguageNames", sinty.VariantTuple0(), 5000, fn($result Result<sinty.Variant, String>) void capture($done) {
+        match result {
+            Ok(reply): {
+                const names = reply.At(0)
+                var list = col.NewVec<Language>()
+                var index = 0
+                while index < names.Len() {
+                    const pair = names.At(index)
+                    list.Push(NewLanguage(pair.At(0).Text(), pair.At(1).Text()))
+                    index += 1
+                }
+                done(.Ok($list))
+            }
+            Err(message): done(.Err($message))
+        }
+    })
+}
+
+/// Asks the background service for the language it translates to by default.
+fn ServiceDefaultTarget($done fn($Result<String, String>) void) void {
+    askService("DefaultTarget", sinty.VariantTuple0(), 5000, fn($result Result<sinty.Variant, String>) void capture($done) {
+        match result {
+            Ok(reply): done(.Ok(reply.At(0).Text()))
+            Err(message): done(.Err($message))
+        }
+    })
+}

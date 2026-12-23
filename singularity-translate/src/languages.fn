@@ -1,0 +1,191 @@
+package main
+
+import singularity.translate as translate
+import sinty
+import sinty.collections as col
+import sinty.numeric as num
+import sit
+import sit.gio as gio
+import std.text
+import texts
+
+/// The width from which the two panes stand side by side.
+fn splitBreakpoint() i32 { 720 }
+
+fn splitSpacing() i32 { 16 }
+
+/// Shows two widgets side by side when there is room, one over the other otherwise.
+fn newSplitBox(first sit.Widget, second sit.Widget) sinty.CustomWidget {
+    const split = sinty.NewCustomWidget("")
+    split.Adopt(first)
+    split.Adopt(second)
+    const start = first.AsWidget()
+    const end = second.AsWidget()
+    split.OnMeasure(fn(axis i32, size i32) sinty.Measure capture(start, end) {
+        discard size
+        const orientation sit.Orientation = if axis == 0 { .Horizontal } else { .Vertical }
+        const one = start.Measure(orientation, -1)
+        const two = end.Measure(orientation, -1)
+        if axis == 0 {
+            const minimum = num.MaxInt(one.Minimum, two.Minimum)
+            return sinty.Measure { Minimum = minimum Natural = num.MaxInt(minimum, one.Natural + two.Natural + splitSpacing()) }
+        }
+        const minimum = one.Minimum + two.Minimum + splitSpacing()
+        sinty.Measure { Minimum = minimum Natural = num.MaxInt(minimum, num.MaxInt(one.Natural, two.Natural)) }
+    })
+    split.OnAllocate(fn(width i32, height i32, baseline i32) void capture(start, end) {
+        discard baseline
+        if width >= splitBreakpoint() {
+            const half = (width - splitSpacing()) / 2
+            const from = half + splitSpacing()
+            start.Allocate(half, height, -1, sit.NewTransform())
+            end.Allocate(width - from, height, -1, sit.NewTransform().Translate(f64.From(from), 0.0))
+            return
+        }
+        const half = (height - splitSpacing()) / 2
+        const from = half + splitSpacing()
+        start.Allocate(width, half, -1, sit.NewTransform())
+        end.Allocate(width, height - from, -1, sit.NewTransform().Translate(0.0, f64.From(from)))
+    })
+    split
+}
+
+@threadlocal
+var languageFilter String = ""
+
+fn filterText() String { languageFilter.With(fn(held String) String { text.Copy(held) }) }
+
+fn setFilterText(value String) void { languageFilter.Edit(fn(&held String) void capture(value) { held = text.Copy(value) }) }
+
+fn languageRow(list sit.ListBox, name String, current bool) sit.ListBoxRow {
+    const row = sit.NewListBoxRow()
+    const box = sit.NewBox(.Horizontal, 8)
+    box.SetMarginTop(6)
+    box.SetMarginBottom(6)
+    box.SetMarginStart(8)
+    box.SetMarginEnd(8)
+    const label = sit.NewLabel(name)
+    label.SetXalign(0.0)
+    label.SetHexpand(true)
+    box.Append(label)
+    if current { box.Append(sit.NewImageFromIconName("object-select-symbolic")) }
+    row.SetChild(box)
+    if current {
+        discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture(list, row) {
+            if list.IsAlive() { list.SelectRow(row) }
+            false
+        })
+    }
+    row
+}
+
+fn matchesFilter(known translate.Language, wanted String) bool {
+    if wanted == "" return true
+    text.Contains(gio.Utf8Strdown(known.Name), wanted) || text.Equal(gio.Utf8Strdown(known.Code), wanted)
+}
+
+fn languageAt(entries col.Vec<translate.Language>, index i32) Option<translate.Language> {
+    if index < 0 || index >= entries.Len() return .None
+    .Some(col.At(entries, index))
+}
+
+fn firstVisibleRow(list sit.ListBox) i32 {
+    var index = 0
+    while true {
+        const row = list.GetRowAtIndex(index) else { return -1 }
+        if row.GetChildVisible() && row.GetVisible() return index
+        index += 1
+    }
+    -1
+}
+
+/// Shows the languages under a button and tells the chosen one.
+fn showLanguages(anchor sit.Button, known col.Vec<translate.Language>, withDetect bool, current String, $chosen fn(String) void) void {
+    setFilterText("")
+    var entries = col.NewVec<translate.Language>()
+    if withDetect { entries.Push(translate.NewLanguage("auto", tr("Detect Language"))) }
+    known.Each(fn(index i32, language translate.Language) void capture(&entries) {
+        discard index
+        entries.Push(language.Clone())
+    })
+    const popover = sit.NewPopover()
+    popover.SetHasArrow(false)
+    popover.AddCssClass("translate-languages")
+    const box = sit.NewBox(.Vertical, 6)
+    box.SetMarginTop(8)
+    box.SetMarginBottom(8)
+    box.SetMarginStart(8)
+    box.SetMarginEnd(8)
+    const search = sit.NewSearchEntry()
+    search.SetPlaceholderText(tr("Search Languages"))
+    box.Append(search)
+    const list = sit.NewListBox()
+    list.SetSelectionMode(.Single)
+    list.AddCssClass("navigation-sidebar")
+    entries.Each(fn(index i32, language translate.Language) void capture(list, current) {
+        discard index
+        list.Append(languageRow(list, language.Name, text.Equal(language.Code, current)))
+    })
+    const shown = col.CloneVec(entries)
+    list.SetFilterFunc(fn(row sit.ListBoxRow) bool capture($shown) {
+        const language = languageAt(shown, row.GetIndex()) else { return true }
+        matchesFilter(language, filterText())
+    })
+    const picker = languagePicker { popover = popover entries = entries chosen = $chosen }
+    const pick = fn(index i32) void capture($picker) {
+        const language = languageAt(picker.entries, index) else { return }
+        picker.chosen(language.Code)
+        picker.popover.Popdown()
+    }
+    discard list.OnRowActivated(fn(row sit.ListBoxRow) void capture(list) { emitPick(list, row.GetIndex()) })
+    keepPick($pick)
+    const scroll = sit.NewScrolledWindow()
+    scroll.SetPolicy(.Never, .Automatic)
+    scroll.SetPropagateNaturalHeight(true)
+    scroll.SetMaxContentHeight(380)
+    scroll.SetMinContentWidth(240)
+    scroll.SetChild(list)
+    box.Append(scroll)
+    popover.SetChild(box)
+    discard search.OnSearchChanged(fn() void capture(search, list) {
+        setFilterText(gio.Utf8Strdown(texts.Trim(search.GetText())))
+        list.InvalidateFilter()
+    })
+    discard search.OnActivate(fn() void capture(list) { emitPick(list, firstVisibleRow(list)) })
+    discard search.OnStopSearch(fn() void capture(popover) { popover.Popdown() })
+    discard popover.OnMap(fn() void capture(search) { discard search.GrabFocus() })
+    popover.SetParent(anchor)
+    discard popover.OnClosed(fn() void capture(popover) {
+        discard sit.AddIdle(sit.PriorityDefaultIdle(), fn() bool capture(popover) {
+            if popover.IsAlive() { popover.Unparent() }
+            false
+        })
+    })
+    popover.Popup()
+}
+
+struct languagePicker {
+    popover sit.Popover
+    entries col.Vec<translate.Language>
+    chosen fn(String) void
+}
+
+struct pickSlot {
+    pick Option<fn(i32) void>
+}
+
+@threadlocal
+var picking pickSlot = pickSlot { pick = .None }
+
+fn keepPick($pick fn(i32) void) void {
+    var pending Option<fn(i32) void> = .Some($pick)
+    picking.Edit(fn(&held pickSlot) void capture(&pending) { held.pick = replace pending with .None })
+}
+
+fn emitPick(list sit.ListBox, index i32) void {
+    if index < 0 || !list.IsAlive() return
+    var pending Option<fn(i32) void> = .None
+    picking.Edit(fn(&held pickSlot) void capture(&pending) { pending = replace held.pick with .None })
+    const pick = replace pending with .None else { return }
+    pick(index)
+}

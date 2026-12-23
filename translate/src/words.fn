@@ -1,0 +1,67 @@
+package singularity.translate
+
+import sinty.i18n as i18n
+import std.format
+import std.text
+import texts
+
+/// The words of Translate in the language of the desktop.
+fn Tr(message String) String { i18n.TrIn("singularity-translate", message) }
+
+/// The form of the words that fits a count.
+fn TrN(one String, many String, count i32) String { i18n.TrNIn("singularity-translate", one, many, count) }
+
+fn Number(value i32) String { format.I32(value) }
+
+/// Counts the characters of a text.
+fn Characters(value String) i32 {
+    var count = 0
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        const unit = texts.ByteAt(value, index)
+        if unit < 128 || unit >= 192 { count += 1 }
+        index += 1
+    }
+    count
+}
+
+/// Gives the first characters of a text.
+fn FirstCharacters(value String, count i32) String {
+    var at u64 = 0
+    var taken = 0
+    while at < text.ByteLen(value) && taken < count {
+        const rune = texts.RuneAt(value, at)
+        const width u64 = if rune.Width == 0 { 1 } else { rune.Width }
+        at += width
+        taken += 1
+    }
+    texts.Slice(value, 0, at)
+}
+
+/// Finds a byte from a place on, or gives -1.
+fn byteFrom(value String, wanted u64, from i64) i64 {
+    const size = lengthOf(value)
+    var index = from
+    while index < size {
+        if at(value, index) == wanted return index
+        index += 1
+    }
+    -1
+}
+
+fn lengthOf(value String) i64 {
+    const size = i64.From(text.ByteLen(value)) else { 0 }
+    size
+}
+
+fn at(value String, index i64) u64 {
+    const place = u64.From(index) else { return 0 }
+    texts.ByteAt(value, place)
+}
+
+fn part(value String, from i64, until i64) String {
+    if until <= from return ""
+    const first = u64.From(from) else { 0 }
+    const last = u64.From(until) else { 0 }
+    texts.Slice(value, first, last)
+}

@@ -1,0 +1,741 @@
+package singularity.translate
+
+import sinty
+import sinty.collections as col
+import sinty.i18n as i18n
+import sinty.json as json
+import sit.gio as gio
+import std.bytes
+import std.json as tree
+import std.text
+import texts
+
+/// Why a text was not translated.
+enum TranslateFault {
+    Offline
+    Unreachable
+    RateLimited
+    Auth
+    TooLong
+    Unsupported
+    Failed
+    Cancelled
+}
+
+struct TranslateProblem implements col.Cloner<TranslateProblem> {
+    Fault TranslateFault
+    Message String
+
+    fn Clone(self) TranslateProblem { TranslateProblem { Fault = self.Fault Message = text.Copy(self.Message) } }
+
+    fn Is(self, fault TranslateFault) bool { self.Fault == fault }
+
+    /// Tells that another service may do better.
+    fn IsService(self) bool { self.Is(.Unreachable) || self.Is(.RateLimited) || self.Is(.Auth) }
+}
+
+fn NewProblem(fault TranslateFault, message String) TranslateProblem {
+    TranslateProblem { Fault = fault Message = text.Copy(message) }
+}
+
+fn failure(message String) TranslateProblem { NewProblem(.Failed, message) }
+
+struct Language implements col.Cloner<Language> {
+    Code String
+    Name String
+
+    fn Clone(self) Language { Language { Code = text.Copy(self.Code) Name = text.Copy(self.Name) } }
+}
+
+fn NewLanguage(code String, name String) Language { Language { Code = text.Copy(code) Name = text.Copy(name) } }
+
+struct Translation implements col.Cloner<Translation> {
+    Text String
+    Detected String
+    Provider String
+    Fallback bool
+
+    fn Clone(self) Translation {
+        Translation {
+            Text = text.Copy(self.Text) Detected = text.Copy(self.Detected) Provider = text.Copy(self.Provider) Fallback = self.Fallback
+        }
+    }
+}
+
+fn NewTranslation(value String) Translation { Translation { Text = text.Copy(value) Detected = "" Provider = "" Fallback = false } }
+
+/// Writes the address of a server the same way every time.
+fn NormalizeInstance(url String) String {
+    var value = texts.Trim(url)
+    while text.EndsWith(value, "/") { value = part(value, 0, lengthOf(value) - 1) }
+    if value != "" && !text.Contains(value, "://") return "https://" + value
+    value
+}
+
+fn HostOf(url String) String {
+    const cut = texts.Cut(url, "://")
+    const host = if cut.Found { text.Copy(cut.After) } else { text.Copy(url) }
+    const slash = byteFrom(host, 47, 0)
+    if slash > 0 return part(host, 0, slash)
+    host
+}
+
+fn networkProblem(message String, name String) TranslateProblem {
+    if !sinty.NetworkAvailable() return NewProblem(.Offline, Tr("Offline."))
+    if text.Contains(message, "in time") return NewProblem(.Unreachable, i18n.Fill1(Tr("%s did not answer in time."), name))
+    NewProblem(.Unreachable, i18n.Fill1(Tr("%s could not be reached."), name))
+}
+
+fn withStatus(message String, name String, status i32) String { i18n.Fill2(texts.Replace(message, "%u", "%d"), name, Number(status)) }
+
+/// Tells what an answer that is not good means.
+fn StatusProblem(status i32, message String, name String) TranslateProblem {
+    const detail = texts.Trim(message)
+    if status == 429 {
+        return NewProblem(.RateLimited, if detail != "" { detail } else {
+            i18n.Fill1(Tr("%s received too many requests. Wait a moment and try again."), name)
+        })
+    }
+    if status == 401 || status == 403 {
+        return NewProblem(.Auth, if detail != "" { detail } else { i18n.Fill1(Tr("%s refused the request. Check the API key."), name) })
+    }
+    if status == 413 return NewProblem(.TooLong, i18n.Fill1(Tr("The text is too long for %s."), name))
+    if status >= 500 || status == 404 {
+        return NewProblem(.Unreachable, if detail != "" { detail } else { withStatus(Tr("%s error %u."), name, status) })
+    }
+    NewProblem(.Failed, if detail != "" { detail } else { withStatus(Tr("%s answered with error %u."), name, status) })
+}
+
+fn parseAnswer(source String) Result<tree.Value, TranslateProblem> {
+    if texts.Trim(source) == "" return .Err(failure(Tr("The service sent an empty answer.")))
+    const root = tree.Parse(source) else { return .Err(failure(Tr("The service sent an answer that could not be read."))) }
+    .Ok($root)
+}
+
+/// Reads an answer that must be an object.
+fn answerObject(source String, otherwise String) Result<own tree.Object, TranslateProblem> {
+    const root = parseAnswer(source) else problem { return .Err($problem) }
+    match root {
+        Object(found): .Ok($found)
+        _: .Err(failure(otherwise))
+    }
+}
+
+fn hasFraction(spelling String) bool { text.Contains(spelling, ".") || text.Contains(spelling, "e") || text.Contains(spelling, "E") }
+
+/// Takes a member that is a text or a whole number.
+fn textMember(&object tree.Object, name String) Option<String> {
+    const value = object.Take(name) else { return .None }
+    match value {
+        Text(content): .Some(text.Copy(content))
+        Number(spelling): { if hasFraction(spelling) { .None } else { .Some(text.Copy(spelling)) } }
+        _: .None
+    }
+}
+
+fn nextObject(&list tree.Array) Option<own tree.Object> {
+    while true {
+        const next = list.PopFront() else { return .None }
+        match next {
+            Object(found): { return .Some($found) }
+            _: {}
+        }
+    }
+    .None
+}
+
+/// Reads the languages of a list, leaving out one code.
+fn readLanguages($source own tree.Array, without String) col.Vec<Language> {
+    var list = col.NewVec<Language>()
+    var held = source
+    while true {
+        const next = nextObject(&held) else { break }
+        var entry = next
+        const code = textMember(&entry, "code") else { continue }
+        if code == "" || code == without continue
+        const name = textMember(&entry, "name") else { text.Copy(code) }
+        list.Push(NewLanguage(code, name))
+    }
+    list
+}
+
+/// Sends a request and gives the status with the text of the answer.
+struct answered {
+    status i32
+    body String
+
+    fn good(self) bool { self.status >= 200 && self.status < 300 }
+}
+
+fn sendRequest(method String, url String, body String, name String, $done fn($Result<answered, TranslateProblem>) void) void {
+    var call = sinty.NewHttpCall(method, url)
+    call.TimeoutSeconds = 20
+    call.SetHeader("User-Agent", "Singularity-Translate")
+    if body != "" {
+        call.SetHeader("Content-Type", "application/json")
+        call.Body = text.Copy(body)
+    }
+    const shown = text.Copy(name)
+    sinty.SendHttp($call, fn(result Result<sinty.HttpAnswer, String>) void capture($done, $shown) {
+        match result {
+            Ok(answer): done(.Ok(answered { status = answer.Status body = answer.Text() }))
+            Err(problem): done(.Err(networkProblem(problem, shown)))
+        }
+    })
+}
+
+fn badAddress() TranslateProblem { failure(Tr("The instance address is not valid.")) }
+
+fn addressGood(url String) bool { gio.UriIsValid(url).IsNone() && HostOf(url) != "" }
+
+fn LibreDefaultInstance() String { "https://libretranslate.com" }
+
+fn LingvaDefaultInstance() String { "https://lingva.ml" }
+
+fn MyMemoryEndpoint() String { "https://api.mymemory.translated.net/get" }
+
+/// A service that translates text.
+struct Backend implements col.Cloner<Backend> {
+    Id String
+    Instance String
+    ApiKey String
+    Limit i32
+
+    fn Clone(self) Backend {
+        Backend { Id = text.Copy(self.Id) Instance = text.Copy(self.Instance) ApiKey = text.Copy(self.ApiKey) Limit = self.Limit }
+    }
+
+    fn isLibre(self) bool { self.Id == "libretranslate" }
+
+    fn isLingva(self) bool { self.Id == "lingva" }
+
+    fn IsMyMemory(self) bool { self.Id == "mymemory" }
+
+    fn Title(self) String {
+        if self.isLingva() return "Lingva"
+        if self.IsMyMemory() return "MyMemory"
+        "LibreTranslate"
+    }
+
+    fn SupportsSpeech(self) bool { self.isLingva() }
+
+    fn SupportsDetection(self) bool { self.Id != "" }
+
+    /// The most characters accepted at once, or -1 without a limit.
+    fn CharLimit(self) i32 {
+        if self.isLingva() return 5000
+        if self.IsMyMemory() return 500
+        self.Limit
+    }
+
+    fn RequestLimit(self) i32 {
+        if self.isLingva() return 1200
+        if self.CharLimit() > 0 return self.CharLimit()
+        4000
+    }
+
+    fn ServiceName(self) String {
+        if self.IsMyMemory() return self.Title()
+        HostOf(self.baseUrl())
+    }
+
+    fn baseUrl(self) String {
+        const chosen = NormalizeInstance(self.Instance)
+        if chosen != "" return chosen
+        if self.isLingva() return LingvaDefaultInstance()
+        LibreDefaultInstance()
+    }
+
+    /// Asks for the languages the service knows.
+    fn Languages(self, $done fn($Result<col.Vec<Language>, TranslateProblem>) void) void {
+        if self.IsMyMemory() {
+            done(.Ok(BuiltinLanguages()))
+            return
+        }
+        if self.isLingva() {
+            self.fetch("/api/v1/languages", fn($result Result<String, TranslateProblem>) void capture($done) {
+                match result {
+                    Ok(answer): done(LingvaParseLanguages(answer))
+                    Err(problem): done(.Err($problem))
+                }
+            })
+            return
+        }
+        const url = self.baseUrl() + "/languages"
+        if !addressGood(url) {
+            done(.Err(badAddress()))
+            return
+        }
+        const name = self.ServiceName()
+        sendRequest("GET", url, "", name, fn($result Result<answered, TranslateProblem>) void capture($done, $name) {
+            match result {
+                Ok(answer): {
+                    if !answer.good() {
+                        done(.Err(StatusProblem(answer.status, errorOf(answer.body), name)))
+                        return
+                    }
+                    done(LibreParseLanguages(answer.body))
+                }
+                Err(problem): done(.Err($problem))
+            }
+        })
+    }
+
+    /// Asks for the most characters the server accepts and gives it, or the known one.
+    fn RefreshLimits(self, $done fn(i32) void) void {
+        const url = self.baseUrl() + "/frontend/settings"
+        const known = self.Limit
+        if !self.isLibre() || !addressGood(url) {
+            done(known)
+            return
+        }
+        sendRequest("GET", url, "", self.ServiceName(), fn($result Result<answered, TranslateProblem>) void capture($done, known) {
+            match result {
+                Ok(answer): done(if answer.good() { LibreParseCharLimit(answer.body) } else { known })
+                Err(problem): {
+                    discard problem
+                    done(known)
+                }
+            }
+        })
+    }
+
+    fn Translate(self, value String, source String, target String, $done fn($Result<Translation, TranslateProblem>) void) void {
+        if self.isLingva() {
+            const path = LingvaTranslatePath(source, target, value)
+            self.fetch(path, fn($result Result<String, TranslateProblem>) void capture($done) {
+                match result {
+                    Ok(answer): done(provided(LingvaParseTranslation(answer), "Lingva"))
+                    Err(problem): done(.Err($problem))
+                }
+            })
+            return
+        }
+        if self.IsMyMemory() {
+            translateWithMyMemory(value, source, target, $done)
+            return
+        }
+        translateWithLibre(self, value, source, target, $done)
+    }
+
+    /// Asks for a text read aloud.
+    fn Speak(self, value String, language String, $done fn($Result<own bytes.Bytes, TranslateProblem>) void) void {
+        if !self.SupportsSpeech() {
+            done(.Err(NewProblem(.Unsupported, i18n.Fill1(Tr("%s cannot read text aloud."), self.Title()))))
+            return
+        }
+        self.fetch(LingvaAudioPath(language, value), fn($result Result<String, TranslateProblem>) void capture($done) {
+            match result {
+                Ok(answer): done(LingvaParseAudio(answer))
+                Err(problem): done(.Err($problem))
+            }
+        })
+    }
+
+    fn fetch(self, path String, $done fn($Result<String, TranslateProblem>) void) void {
+        const url = self.baseUrl() + path
+        if !addressGood(url) {
+            done(.Err(badAddress()))
+            return
+        }
+        const name = self.ServiceName()
+        sendRequest("GET", url, "", name, fn($result Result<answered, TranslateProblem>) void capture($done, $name) {
+            match result {
+                Ok(answer): {
+                    if !answer.good() {
+                        done(.Err(StatusProblem(answer.status, errorOf(answer.body), name)))
+                        return
+                    }
+                    done(.Ok(text.Copy(answer.body)))
+                }
+                Err(problem): done(.Err($problem))
+            }
+        })
+    }
+}
+
+fn NewBackend(id String) Backend {
+    const known = if id == "lingva" || id == "mymemory" { text.Copy(id) } else { "libretranslate" }
+    Backend { Id = known Instance = "" ApiKey = "" Limit = -1 }
+}
+
+fn provided($result Result<Translation, TranslateProblem>, name String) Result<Translation, TranslateProblem> {
+    match result {
+        Ok(found): {
+            var named = found
+            named.Provider = text.Copy(name)
+            .Ok($named)
+        }
+        Err(problem): .Err($problem)
+    }
+}
+
+fn translateWithLibre(backend Backend, value String, source String, target String, $done fn($Result<Translation, TranslateProblem>) void) void {
+    const url = backend.baseUrl() + "/translate"
+    if !addressGood(url) {
+        done(.Err(badAddress()))
+        return
+    }
+    const name = backend.ServiceName()
+    const withoutKey = backend.ApiKey == ""
+    const body = LibreBuildRequest(value, source, target, backend.ApiKey)
+    sendRequest("POST", url, body, name, fn($result Result<answered, TranslateProblem>) void capture($done, $name, withoutKey) {
+        const answer = result else problem {
+            done(.Err($problem))
+            return
+        }
+        if answer.good() {
+            done(provided(LibreParseTranslation(answer.body), "LibreTranslate"))
+            return
+        }
+        const detail = errorOf(answer.body)
+        if (answer.status == 400 || answer.status == 403) && text.Contains(gio.Utf8Strdown(detail), "api key") {
+            done(.Err(NewProblem(.Auth, if withoutKey {
+                i18n.Fill1(Tr("%s needs an API key. Set one with Set API Key or choose another service in Settings."), name)
+            } else { detail })))
+            return
+        }
+        done(.Err(StatusProblem(answer.status, detail, name)))
+    })
+}
+
+fn translateWithMyMemory(value String, source String, target String, $done fn($Result<Translation, TranslateProblem>) void) void {
+    sendRequest("GET", MyMemoryTranslateUrl(value, source, target), "", "MyMemory",
+        fn($result Result<answered, TranslateProblem>) void capture($done) {
+            match result {
+                Ok(answer): {
+                    if !answer.good() {
+                        done(.Err(StatusProblem(answer.status, "", "MyMemory")))
+                        return
+                    }
+                    done(provided(MyMemoryParseTranslation(answer.body), "MyMemory"))
+                }
+                Err(problem): done(.Err($problem))
+            }
+        })
+}
+
+/// Tells whether a text may go to MyMemory after a service failed.
+fn MayFallBack(allowed bool, backend Backend, problem TranslateProblem, value String) bool {
+    allowed && !backend.IsMyMemory() && Characters(value) <= 500 && problem.IsService()
+}
+
+fn unreadableList() String { Tr("Couldn't read the language list.") }
+
+fn unreadableTranslation() String { Tr("Couldn't read the translation.") }
+
+fn LibreParseLanguages(source String) Result<col.Vec<Language>, TranslateProblem> {
+    const root = parseAnswer(source) else problem { return .Err($problem) }
+    match root {
+        Array(list): .Ok(readLanguages($list, ""))
+        Object(found): {
+            var object = found
+            const message = textMember(&object, "error") else { unreadableList() }
+            .Err(failure(message))
+        }
+        _: .Err(failure(unreadableList()))
+    }
+}
+
+/// Reads the message of an answer that tells an error.
+fn LibreParseError(source String) Option<String> {
+    const root = tree.Parse(source) else { return .None }
+    match root {
+        Object(found): {
+            var object = found
+            textMember(&object, "error")
+        }
+        _: .None
+    }
+}
+
+fn errorOf(source String) String {
+    const message = LibreParseError(source) else { return "" }
+    message
+}
+
+fn LibreParseTranslation(source String) Result<Translation, TranslateProblem> {
+    const read = answerObject(source, unreadableTranslation()) else problem { return .Err($problem) }
+    var object = read
+    match textMember(&object, "error") {
+        Some(message): { return .Err(failure(message)) }
+        None: {}
+    }
+    const translated = textMember(&object, "translatedText") else { return .Err(failure(unreadableTranslation())) }
+    var made = NewTranslation(translated)
+    match json.TakeObject(&object, "detectedLanguage") {
+        Some(found): {
+            var detected = found
+            made.Detected = memberOr(&detected, "language", "")
+        }
+        None: {}
+    }
+    .Ok($made)
+}
+
+fn memberOr(&object tree.Object, name String, fallback String) String {
+    const found = textMember(&object, name) else { return text.Copy(fallback) }
+    found
+}
+
+fn LibreParseCharLimit(source String) i32 {
+    const read = answerObject(source, "") else problem {
+        discard problem
+        return -1
+    }
+    var object = read
+    const limit = i32.From(json.TakeInt(&object, "charLimit", -1)) else { return -1 }
+    if limit > 0 { limit } else { -1 }
+}
+
+fn putText(&out json.Writer, name String, value String) void {
+    out.SetMemberName(name)
+    out.AddStringValue(value)
+}
+
+fn LibreBuildRequest(value String, source String, target String, apiKey String) String {
+    var out = json.NewWriter(false)
+    out.BeginObject()
+    putText(&out, "q", value)
+    putText(&out, "source", source)
+    putText(&out, "target", target)
+    putText(&out, "format", "text")
+    if apiKey != "" { putText(&out, "api_key", apiKey) }
+    out.EndObject()
+    out.Text()
+}
+
+fn escaped(value String) String { gio.UriEscapeString(value, "", false) }
+
+fn LingvaTranslatePath(source String, target String, value String) String {
+    "/api/v1/" + escaped(source) + "/" + escaped(target) + "/" + escaped(value)
+}
+
+fn LingvaAudioPath(language String, value String) String { "/api/v1/audio/" + escaped(language) + "/" + escaped(value) }
+
+fn lingvaRoot(source String) Result<own tree.Object, TranslateProblem> {
+    const read = answerObject(source, Tr("Couldn't read the answer.")) else problem { return .Err($problem) }
+    var object = read
+    match object.Take("error") {
+        Some(value): {
+            match value {
+                Text(message): { return .Err(failure(message)) }
+                Number(spelling): { if !hasFraction(spelling) { return .Err(failure(spelling)) } }
+                _: {}
+            }
+        }
+        None: {}
+    }
+    .Ok($object)
+}
+
+fn LingvaParseLanguages(source String) Result<col.Vec<Language>, TranslateProblem> {
+    const read = lingvaRoot(source) else problem { return .Err($problem) }
+    var object = read
+    const list = json.TakeArray(&object, "languages") else { return .Err(failure(unreadableList())) }
+    .Ok(readLanguages($list, "auto"))
+}
+
+fn LingvaParseTranslation(source String) Result<Translation, TranslateProblem> {
+    const read = lingvaRoot(source) else problem { return .Err($problem) }
+    var object = read
+    const translated = textMember(&object, "translation") else { return .Err(failure(unreadableTranslation())) }
+    var made = NewTranslation(translated)
+    match json.TakeObject(&object, "info") {
+        Some(found): {
+            var info = found
+            made.Detected = memberOr(&info, "detectedSource", "")
+        }
+        None: {}
+    }
+    .Ok($made)
+}
+
+fn LingvaParseAudio(source String) Result<own bytes.Bytes, TranslateProblem> {
+    const read = lingvaRoot(source) else problem { return .Err($problem) }
+    var object = read
+    const list = json.TakeArray(&object, "audio") else { return .Err(failure(Tr("Couldn't read the speech."))) }
+    var held = list
+    const room = bytes.NewBuilder(67108864) else { return .Err(failure(Tr("Couldn't read the speech."))) }
+    var data = room
+    var count = 0
+    while true {
+        const next = held.PopFront() else { break }
+        const unit = u64.From(json.IntOf(next)) else { return .Err(failure(Tr("Couldn't read the speech."))) }
+        if unit > 255 return .Err(failure(Tr("Couldn't read the speech.")))
+        data.WriteByte(unit) else { return .Err(failure(Tr("Couldn't read the speech."))) }
+        count += 1
+    }
+    if count == 0 return .Err(failure(Tr("There is no speech for this text.")))
+    const finished = data.Finish() else { return .Err(failure(Tr("Couldn't read the speech."))) }
+    .Ok($finished)
+}
+
+fn MyMemoryTranslateUrl(value String, source String, target String) String {
+    const from = if source == "auto" || source == "" { "Autodetect" } else { text.Copy(source) }
+    MyMemoryEndpoint() + "?q=" + escaped(value) + "&langpair=" + escaped(from + "|" + target)
+}
+
+fn entityCode(name String) u64 {
+    if name == "amp" return 38
+    if name == "lt" return 60
+    if name == "gt" return 62
+    if name == "quot" return 34
+    if name == "apos" return 39
+    if text.StartsWith(name, "#x") || text.StartsWith(name, "#X") return leadingNumber(part(name, 2, lengthOf(name)), 16)
+    if text.StartsWith(name, "#") return leadingNumber(part(name, 1, lengthOf(name)), 10)
+    0
+}
+
+/// Reads the digits at the start of a text, as far as they go.
+fn leadingNumber(value String, base u64) u64 {
+    var number u64 = 0
+    var index i64 = 0
+    while index < lengthOf(value) {
+        const digit = digitOf(at(value, index))
+        if digit >= base break
+        number = number * base + digit
+        index += 1
+    }
+    number
+}
+
+fn digitOf(unit u64) u64 {
+    if unit >= 48 && unit <= 57 return unit - 48
+    if unit >= 97 && unit <= 102 return unit - 87
+    if unit >= 65 && unit <= 70 return unit - 55
+    99
+}
+
+fn isCharacter(code u64) bool { code != 0 && code < 1114112 && (code < 55296 || code > 57343) }
+
+/// Replaces the HTML entities of a text with their characters.
+fn MyMemoryDecodeEntities(value String) String {
+    if !text.Contains(value, "&") return text.Copy(value)
+    var out = ""
+    var from i64 = 0
+    var index i64 = 0
+    while index < lengthOf(value) {
+        if at(value, index) != 38 {
+            index += 1
+            continue
+        }
+        const end = byteFrom(value, 59, index)
+        if end > index && end - index <= 10 {
+            const code = entityCode(part(value, index + 1, end))
+            if isCharacter(code) {
+                out += part(value, from, index) + texts.FromCode(code)
+                index = end + 1
+                from = index
+                continue
+            }
+        }
+        index += 1
+    }
+    out + part(value, from, lengthOf(value))
+}
+
+fn MyMemoryParseTranslation(source String) Result<Translation, TranslateProblem> {
+    const read = answerObject(source, unreadableTranslation()) else problem { return .Err($problem) }
+    var object = read
+    const status = memberOr(&object, "responseStatus", "200")
+    const details = memberOr(&object, "responseDetails", "")
+    var quota = false
+    match object.Take("quotaFinished") {
+        Some(value): {
+            match value {
+                Bool(flag): { quota = flag }
+                _: {}
+            }
+        }
+        None: {}
+    }
+    if quota || status == "429" || text.StartsWith(details, "MYMEMORY WARNING") {
+        return .Err(NewProblem(.RateLimited, Tr("MyMemory daily limit reached. Try tomorrow or choose another service.")))
+    }
+    if status != "200" {
+        return .Err(failure(if details != "" { details } else { i18n.Fill1(Tr("MyMemory answered with error %s."), status) }))
+    }
+    const held = json.TakeObject(&object, "responseData") else { return .Err(failure(unreadableTranslation())) }
+    var data = held
+    const translated = textMember(&data, "translatedText") else { return .Err(failure(unreadableTranslation())) }
+    var made = NewTranslation(MyMemoryDecodeEntities(translated))
+    match textMember(&data, "detectedLanguage") {
+        Some(found): { made.Detected = gio.Utf8Strdown(firstPart(found, 45)) }
+        None: {}
+    }
+    .Ok($made)
+}
+
+fn firstPart(value String, separator u64) String {
+    const parts = texts.Split(value, separator)
+    if parts.Len() == 0 return ""
+    parts.At(0)
+}
+
+fn builtinNames() String {
+    "af,Afrikaans,sq,Albanian,am,Amharic,ar,Arabic,hy,Armenian,az,Azerbaijani," +
+    "eu,Basque,be,Belarusian,bn,Bengali,bs,Bosnian,bg,Bulgarian,ca,Catalan," +
+    "zh,Chinese,hr,Croatian,cs,Czech,da,Danish,nl,Dutch,en,English," +
+    "eo,Esperanto,et,Estonian,fi,Finnish,fr,French,gl,Galician,ka,Georgian," +
+    "de,German,el,Greek,gu,Gujarati,ht,Haitian Creole,he,Hebrew,hi,Hindi," +
+    "hu,Hungarian,is,Icelandic,id,Indonesian,ga,Irish,it,Italian,ja,Japanese," +
+    "kn,Kannada,kk,Kazakh,ko,Korean,lv,Latvian,lt,Lithuanian,mk,Macedonian," +
+    "ms,Malay,ml,Malayalam,mt,Maltese,mr,Marathi,mn,Mongolian,ne,Nepali," +
+    "nb,Norwegian,fa,Persian,pl,Polish,pt,Portuguese,pa,Punjabi,ro,Romanian," +
+    "ru,Russian,sr,Serbian,sk,Slovak,sl,Slovenian,es,Spanish,sw,Swahili," +
+    "sv,Swedish,tl,Tagalog,ta,Tamil,te,Telugu,th,Thai,tr,Turkish," +
+    "uk,Ukrainian,ur,Urdu,uz,Uzbek,vi,Vietnamese,cy,Welsh"
+}
+
+/// The languages known without asking a service.
+fn BuiltinLanguages() col.Vec<Language> {
+    const names = texts.Split(builtinNames(), 44)
+    var list = col.NewVec<Language>()
+    var index = 0
+    while index + 1 < names.Len() {
+        list.Push(NewLanguage(names.At(index), names.At(index + 1)))
+        index += 2
+    }
+    list
+}
+
+fn nameOf(list col.Vec<Language>, code String) Option<String> {
+    var index = 0
+    while index < list.Len() {
+        const known = col.At(list, index)
+        if text.Equal(known.Code, code) return .Some(known.Name)
+        index += 1
+    }
+    .None
+}
+
+/// The name of a language code, or the code when nobody knows it.
+fn LanguageName(list col.Vec<Language>, code String) String {
+    match nameOf(list, code) {
+        Some(found): { return found }
+        None: {}
+    }
+    const base = firstPart(firstPart(code, 45), 95)
+    match nameOf(list, base) {
+        Some(found): { return found }
+        None: {}
+    }
+    const known = nameOf(BuiltinLanguages(), base) else { return text.Copy(code) }
+    known
+}
+
+fn SortLanguages(&list col.Vec<Language>) void {
+    list.Sort(fn(first Language, second Language) i32 { gio.Utf8Collate(first.Name, second.Name) })
+}
+
+/// The language of the desktop, as a code of two or three letters.
+fn SystemLanguage() String {
+    var names = gio.LanguageNames()
+    while true {
+        const name = names.PopFront() else { break }
+        if name == "C" || name == "POSIX" continue
+        return firstPart(firstPart(firstPart(name, 46), 64), 95)
+    }
+    "en"
+}

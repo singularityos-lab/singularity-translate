@@ -1,0 +1,231 @@
+package translatetile
+
+import singularity.translate as translate
+import sinty
+import sinty.shellplugins as shellplugins
+import sit
+import std.text
+import texts
+
+fn notificationsName() String { "org.freedesktop.Notifications" }
+
+fn notificationsPath() String { "/org/freedesktop/Notifications" }
+
+fn maximumCharacters() i32 { 5000 }
+
+struct tileState {
+    tile Option<shellplugins.QuickTile>
+    actions u32
+    closed u32
+    notice u32
+    words String
+    translation String
+    detected String
+    busy bool
+}
+
+@threadlocal
+var state tileState = tileState { tile = .None actions = 0 closed = 0 notice = 0 words = "" translation = "" detected = "" busy = false }
+
+fn tr(message String) String { translate.Tr(message) }
+
+fn currentTile() Option<shellplugins.QuickTile> {
+    state.With(fn(held tileState) Option<shellplugins.QuickTile> {
+        match held.tile {
+            Some(tile): .Some(tile.Clone())
+            None: .None
+        }
+    })
+}
+
+fn isBusy() bool { state.With(fn(held tileState) bool { held.busy }) }
+
+fn currentNotice() u32 { state.With(fn(held tileState) u32 { held.notice }) }
+
+fn currentWords() String { state.With(fn(held tileState) String { text.Copy(held.words) }) }
+
+fn currentTranslation() String { state.With(fn(held tileState) String { text.Copy(held.translation) }) }
+
+fn currentDetected() String { state.With(fn(held tileState) String { text.Copy(held.detected) }) }
+
+fn warn(message String) void { sit.Warning("", "translate tile: " + message) }
+
+/// Adds the tile and follows the notifications it sends.
+fn Activate(context shellplugins.PluginContext) void {
+    const tile = shellplugins.NewQuickTile("dev.sinty.translate.clipboard", tr("Translate"), "preferences-desktop-locale-symbolic")
+    tile.SetToggleable(false)
+    tile.SetSubtitle(tr("Clipboard"))
+    discard tile.OnEvent(fn(event shellplugins.QuickTileEvent) void {
+        match event {
+            Clicked: runTile()
+            _: {}
+        }
+    })
+    context.AddQuickTile(tile)
+    var actions u32 = 0
+    var closed u32 = 0
+    match sinty.SessionBusResult() {
+        Ok(bus): {
+            actions = bus.Subscribe(notificationsName(), notificationsName(), "ActionInvoked", notificationsPath(), "", onAction)
+            closed = bus.Subscribe(notificationsName(), notificationsName(), "NotificationClosed", notificationsPath(), "", onClosed)
+        }
+        Err(message): warn(message)
+    }
+    const kept = tile.Clone()
+    state.Edit(fn(&held tileState) void capture($kept, actions, closed) {
+        held.tile = .Some($kept)
+        held.actions = actions
+        held.closed = closed
+    })
+}
+
+/// Takes the tile back.
+fn Deactivate(context shellplugins.PluginContext) void {
+    match currentTile() {
+        Some(tile): context.RemoveQuickTile(tile)
+        None: {}
+    }
+    const actions = state.With(fn(held tileState) u32 { held.actions })
+    const closed = state.With(fn(held tileState) u32 { held.closed })
+    match sinty.SessionBus() {
+        Some(bus): {
+            bus.Unsubscribe(actions)
+            bus.Unsubscribe(closed)
+        }
+        None: {}
+    }
+    state.Edit(fn(&held tileState) void {
+        held.tile = .None
+        held.actions = 0
+        held.closed = 0
+        held.words = ""
+        held.translation = ""
+    })
+}
+
+fn runTile() void {
+    if isBusy() return
+    const display = sit.DisplayGetDefault() else { return }
+    display.GetClipboard().ReadTextAsync(.None, fn(clipboard sit.Clipboard, $result sit.ClipboardReadResult) void {
+        const copied = match clipboard.ReadTextFinish($result) {
+            Ok(value): texts.Trim(value)
+            Err(problem): {
+                discard problem
+                ""
+            }
+        }
+        if copied == "" {
+            sendNotice(tr("Nothing to Translate"), tr("Copy some text first, then use the tile again."), false, fn() void {})
+            return
+        }
+        translateCopied(if translate.Characters(copied) > maximumCharacters() { translate.FirstCharacters(copied, maximumCharacters()) } else { copied })
+    })
+}
+
+fn showTile(active bool, subtitle String) void {
+    state.Edit(fn(&held tileState) void capture(active) { held.busy = active })
+    const tile = currentTile() else { return }
+    tile.SetActive(active)
+    tile.SetSubtitle(subtitle)
+}
+
+fn endTile() void { showTile(false, tr("Clipboard")) }
+
+fn translateCopied(words String) void {
+    state.Edit(fn(&held tileState) void capture(words) { held.words = text.Copy(words) })
+    showTile(true, tr("Translating…"))
+    translate.TranslateWithService(words, "auto", "", fn($result Result<translate.Translation, String>) void {
+        const found = result else message {
+            state.Edit(fn(&held tileState) void { held.translation = "" })
+            sendNotice(tr("Could Not Translate"), message, false, endTile)
+            return
+        }
+        state.Edit(fn(&held tileState) void capture(found) {
+            held.translation = text.Copy(found.Text)
+            held.detected = text.Copy(found.Detected)
+        })
+        sendNotice(tr("Translation"), found.Text, true, endTile)
+    })
+}
+
+fn noticeActions(shown bool) sinty.Variant {
+    var actions = texts.NewList()
+    if shown {
+        actions.Append("copy")
+        actions.Append(tr("Copy"))
+        actions.Append("open")
+        actions.Append(tr("Open in Translate"))
+    }
+    sinty.VariantStrings(actions)
+}
+
+fn sendNotice(summary String, body String, actions bool, $done fn() void) void {
+    const bus = sinty.SessionBus() else {
+        done()
+        return
+    }
+    const shown = if translate.Characters(body) > 600 { translate.FirstCharacters(body, 600) + "…" } else { text.Copy(body) }
+    var hints = sinty.NewVariantBuilder("a{sv}")
+    hints.AddEntry("desktop-entry", sinty.VariantText("dev.sinty.translate"))
+    var parameters = sinty.NewVariantBuilder("(susssasa{sv}i)")
+    parameters.Add(sinty.VariantText(tr("Translate")))
+    parameters.Add(sinty.VariantUint32(currentNotice()))
+    parameters.Add(sinty.VariantText("dev.sinty.translate"))
+    parameters.Add(sinty.VariantText(summary))
+    parameters.Add(sinty.VariantText(shown))
+    parameters.Add(noticeActions(actions))
+    parameters.Add(hints.End())
+    parameters.Add(sinty.VariantInt32(-1))
+    bus.Call(notificationsName(), notificationsPath(), notificationsName(), "Notify", parameters.End(), 5000,
+        fn(reply Option<sinty.Variant>, problem String) void capture($done) {
+            match reply {
+                Some(value): {
+                    const id = value.At(0).Uint32()
+                    state.Edit(fn(&held tileState) void capture(id) { held.notice = id })
+                }
+                None: warn(problem)
+            }
+            done()
+        })
+}
+
+fn onAction(sender String, parameters sinty.Variant) void {
+    discard sender
+    if parameters.At(0).Uint32() != currentNotice() || currentTranslation() == "" return
+    const key = parameters.At(1).Text()
+    if key == "copy" {
+        const display = sit.DisplayGetDefault() else { return }
+        display.GetClipboard().SetText(currentTranslation())
+        return
+    }
+    if key == "open" { openTranslate() }
+}
+
+fn openTranslate() void {
+    const bus = sinty.SessionBus() else { return }
+    const detected = currentDetected()
+    var shown = sinty.NewVariantBuilder("(ssss)")
+    shown.Add(sinty.VariantText(currentWords()))
+    shown.Add(sinty.VariantText(currentTranslation()))
+    shown.Add(sinty.VariantText(if detected != "" { detected } else { "auto" }))
+    shown.Add(sinty.VariantText(""))
+    var values = sinty.NewVariantBuilder("av")
+    values.Add(sinty.VariantBoxed(shown.End()))
+    var platform = sinty.NewVariantBuilder("a{sv}")
+    const arguments = sinty.VariantTuple3(sinty.VariantText("show-text"), values.End(), platform.End())
+    bus.Call("dev.sinty.translate", "/dev/sinty/translate", "org.freedesktop.Application", "ActivateAction", arguments, 10000,
+        fn(reply Option<sinty.Variant>, problem String) void {
+            discard reply
+            discard problem
+        })
+}
+
+fn onClosed(sender String, parameters sinty.Variant) void {
+    discard sender
+    if parameters.At(0).Uint32() != currentNotice() return
+    state.Edit(fn(&held tileState) void {
+        held.notice = 0
+        held.words = ""
+        held.translation = ""
+    })
+}
