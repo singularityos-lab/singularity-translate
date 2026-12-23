@@ -267,7 +267,8 @@ struct Backend implements col.Cloner<Backend> {
             return
         }
         const name = self.ServiceName()
-        sendRequest("GET", url, "", name, fn($result Result<answered, TranslateProblem>) void capture($done, $name) {
+        const title = text.Copy(name)
+        sendRequest("GET", url, "", title, fn($result Result<answered, TranslateProblem>) void capture($done, $name) {
             match result {
                 Ok(answer): {
                     if !answer.good() {
@@ -339,7 +340,8 @@ struct Backend implements col.Cloner<Backend> {
             return
         }
         const name = self.ServiceName()
-        sendRequest("GET", url, "", name, fn($result Result<answered, TranslateProblem>) void capture($done, $name) {
+        const title = text.Copy(name)
+        sendRequest("GET", url, "", title, fn($result Result<answered, TranslateProblem>) void capture($done, $name) {
             match result {
                 Ok(answer): {
                     if !answer.good() {
@@ -377,9 +379,10 @@ fn translateWithLibre(backend Backend, value String, source String, target Strin
         return
     }
     const name = backend.ServiceName()
+    const title = text.Copy(name)
     const withoutKey = backend.ApiKey == ""
     const body = LibreBuildRequest(value, source, target, backend.ApiKey)
-    sendRequest("POST", url, body, name, fn($result Result<answered, TranslateProblem>) void capture($done, $name, withoutKey) {
+    sendRequest("POST", url, body, title, fn($result Result<answered, TranslateProblem>) void capture($done, $name, withoutKey) {
         const answer = result else problem {
             done(.Err($problem))
             return
@@ -704,7 +707,7 @@ fn nameOf(list col.Vec<Language>, code String) Option<String> {
     var index = 0
     while index < list.Len() {
         const known = col.At(list, index)
-        if text.Equal(known.Code, code) return .Some(known.Name)
+        if text.Equal(known.Code, code) return .Some(text.Copy(known.Name))
         index += 1
     }
     .None

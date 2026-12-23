@@ -131,10 +131,10 @@ fn showLanguages(anchor sit.Button, known col.Vec<translate.Language>, withDetec
         const language = languageAt(shown, row.GetIndex()) else { return true }
         matchesFilter(language, filterText())
     })
-    const picker = languagePicker { popover = popover entries = entries chosen = $chosen }
+    const picker = languagePicker { popover = popover entries = entries chosen = sinty.NewCallback<String>($chosen) }
     const pick = fn(index i32) void capture($picker) {
         const language = languageAt(picker.entries, index) else { return }
-        picker.chosen(language.Code)
+        picker.chosen.Call(language.Code)
         picker.popover.Popdown()
     }
     discard list.OnRowActivated(fn(row sit.ListBoxRow) void capture(list) { emitPick(list, row.GetIndex()) })
@@ -167,7 +167,7 @@ fn showLanguages(anchor sit.Button, known col.Vec<translate.Language>, withDetec
 struct languagePicker {
     popover sit.Popover
     entries col.Vec<translate.Language>
-    chosen fn(String) void
+    chosen sinty.Callback<String>
 }
 
 struct pickSlot {

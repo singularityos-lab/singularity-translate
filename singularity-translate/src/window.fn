@@ -63,7 +63,7 @@ struct paneState {
     languages col.Vec<translate.Language>
     detected String
     last String
-    quiet col.Vec<String>
+    quiet texts.List
     serial u32
     query String
     speech u32
@@ -77,7 +77,7 @@ struct paneState {
 fn emptyPane() paneState {
     paneState {
         backend = translate.NewBackend("libretranslate") backendSerial = 0 languages = translate.BuiltinLanguages()
-        detected = "" last = "" quiet = col.NewVec<String>() serial = 0 query = "" speech = 0 player = .None
+        detected = "" last = "" quiet = texts.NewList() serial = 0 query = "" speech = 0 player = .None
         debounce = 0 remember = 0 reload = 0 toast = 0
     }
 }
@@ -556,8 +556,8 @@ methods translateWindow {
     /// Writes the text without translating it.
     fn setQuietly(self, value String) void {
         pane.Edit(fn(&held paneState) void capture(value) {
-            held.quiet.Clear()
-            held.quiet.Push(text.Copy(value))
+            held.quiet = texts.NewList()
+            held.quiet.Append(text.Copy(value))
         })
         setContent(self.sourceView, value)
     }
@@ -628,9 +628,9 @@ fn applyBackend() void {
     }
     translate.SortLanguages(&known)
     const libre = chosen.Id == "libretranslate"
-    pane.Edit(fn(&held paneState) void capture($chosen, $known) {
-        held.backend = chosen
-        held.languages = known
+    pane.Edit(fn(&held paneState) void capture(chosen, known) {
+        held.backend = chosen.Clone()
+        held.languages = col.CloneVec(known)
         const next = held.backendSerial + 1
         held.backendSerial = next
     })
@@ -659,14 +659,17 @@ fn loadLanguages() void {
     const id = text.Copy(chosen.Id)
     const instance = text.Copy(chosen.Instance)
     chosen.Languages(fn($result Result<col.Vec<translate.Language>, translate.TranslateProblem>) void capture($id, $instance, mine) {
-        if backendSerial() != mine return
+        if backendSerial() != mine {
+            discard result
+            return
+        }
         match result {
             Ok(list): {
                 if list.Len() == 0 return
                 var sorted = col.CloneVec(list)
                 translate.SortLanguages(&sorted)
                 translate.SaveLanguages(id, instance, sorted)
-                pane.Edit(fn(&held paneState) void capture($sorted) { held.languages = sorted })
+                pane.Edit(fn(&held paneState) void capture(sorted) { held.languages = col.CloneVec(sorted) })
                 syncLanguages()
             }
             Err(problem): { discard problem }
@@ -692,8 +695,8 @@ fn updateCount() void {
 fn wroteQuietly(words String) bool {
     pane.Edit(fn(&held paneState) bool capture(words) {
         if held.quiet.Len() == 0 return false
-        if text.Equal(col.At(held.quiet, 0), words) return true
-        held.quiet.Clear()
+        if text.Equal(held.quiet.At(0), words) return true
+        held.quiet = texts.NewList()
         false
     })
 }
@@ -773,15 +776,20 @@ fn runTranslation() void {
     const asked = text.Copy(words)
     const kept = text.Copy(key)
     const used = chosen.Clone()
+    const from = text.Copy(source)
+    const to = text.Copy(target)
     chosen.Translate(words, source, target, fn($result Result<translate.Translation, translate.TranslateProblem>) void
-        capture($asked, $kept, $source, $target, $used, mine) {
-        if !isCurrent(mine) return
+        capture($asked, $kept, $from, $to, $used, mine) {
+        if !isCurrent(mine) {
+            discard result
+            return
+        }
         const found = result else problem {
             if !translate.MayFallBack(config().Fallback(), used, problem, asked) {
                 showProblem(problem)
                 return
             }
-            translateElsewhere(asked, kept, source, target, used, problem, mine)
+            translateElsewhere(asked, kept, from, to, used, problem, mine)
             return
         }
         const note = i18n.Fill1(tr("Translated by %s"), used.ServiceName())
@@ -797,7 +805,10 @@ fn translateElsewhere(words String, key String, source String, target String, us
     const reason = first.Clone()
     translate.NewBackend("mymemory").Translate(words, source, target, fn($result Result<translate.Translation, translate.TranslateProblem>) void
         capture($asked, $kept, $name, $reason, serial) {
-        if !isCurrent(serial) return
+        if !isCurrent(serial) {
+            discard result
+            return
+        }
         match result {
             Ok(found): finishTranslation(asked, kept, found, i18n.Fill1(tr("Translated by MyMemory because %s is unavailable"), name))
             Err(problem): {
@@ -979,7 +990,8 @@ fn playSpeech(sound bytes.Bytes) void {
         discard reason
         showToast(tr("Couldn't play the speech"))
     })
-    pane.Edit(fn(&held paneState) void capture($started) { held.player = .Some($started) })
+    var pending Option<sinty.SoundPlayback> = .Some($started)
+    pane.Edit(fn(&held paneState) void capture(&pending) { held.player = replace pending with .None })
 }
 
 fn toggleHistory() void {

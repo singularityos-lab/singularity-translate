@@ -266,5 +266,5 @@ fn launchSearch(terms texts.List) void {
 }
 
 fn openSearch(job searchTranslation) void {
-    showInWindow(job.words, job.translation, if job.detected != "" { job.detected } else { "auto" }, job.target)
+    showInWindow(job.words, job.translation, if job.detected != "" { text.Copy(job.detected) } else { "auto" }, job.target)
 }

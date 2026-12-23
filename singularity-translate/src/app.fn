@@ -51,22 +51,30 @@ fn config() translate.Config {
     known
 }
 
+fn copyHistory(held Option<translate.History>) Option<translate.History> {
+    match held {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
+fn copyPhrasebook(held Option<translate.Phrasebook>) Option<translate.Phrasebook> {
+    match held {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
 fn history() translate.History {
     const known = running.With(fn(held translateState) Option<translate.History> {
-        match held.history {
-            Some(found): .Some(found.Clone())
-            None: .None
-        }
+        copyHistory(held.history)
     }) else { return translate.NewHistory() }
     known
 }
 
 fn phrasebook() translate.Phrasebook {
     const known = running.With(fn(held translateState) Option<translate.Phrasebook> {
-        match held.phrasebook {
-            Some(found): .Some(found.Clone())
-            None: .None
-        }
+        copyPhrasebook(held.phrasebook)
     }) else { return translate.NewPhrasebook() }
     known
 }
@@ -79,10 +87,10 @@ fn openStores() void {
     settings.OnChanged(fn(key String) void { settingChanged(key) })
     recent.OnChanged(fn() void { rebuildHistory() })
     book.OnChanged(fn() void { phrasebookChanged() })
-    running.Edit(fn(&held translateState) void capture($settings, $recent, $book) {
-        held.config = .Some($settings)
-        held.history = .Some($recent)
-        held.phrasebook = .Some($book)
+    running.Edit(fn(&held translateState) void capture(settings, recent, book) {
+        held.config = .Some(settings.Clone())
+        held.history = .Some(recent.Clone())
+        held.phrasebook = .Some(book.Clone())
     })
 }
 

@@ -1,5 +1,6 @@
 package singularity.translate
 
+import sinty
 import sinty.collections as col
 import sit.gio as gio
 import std.bytes
@@ -111,7 +112,7 @@ fn pushSegment(&list col.Vec<Segment>, value String, translatable bool) void {
         var same = false
         list.Edit(last, fn(&held Segment) void capture(value, translatable, &same) {
             if held.Translatable != translatable return
-            held.Text += value
+            held.Text += text.Copy(value)
             same = true
         })
         if same return
@@ -658,8 +659,8 @@ struct DocumentJob {
         })
     }
 
-    fn change(self, $act fn(&jobState) void) void {
-        jobs.Edit(fn(&all col.Map<jobState>) void capture(self, $act) { discard all.Edit(self.key, $act) })
+    fn change(self, act fn(&jobState) void) void {
+        jobs.Edit(fn(&all col.Map<jobState>) void capture(self, act) { discard all.Edit(self.key, act) })
     }
 
     fn Total(self) i32 { self.read(fn(state jobState) i32 { state.total }) }
@@ -735,12 +736,16 @@ struct DocumentJob {
     }
 
     /// Translates what is not translated yet with a function.
-    fn RunWith(self, translate fn(String, $fn($Result<Translation, TranslateProblem>) void) void, $done fn($Result<void, TranslateProblem>) void) void {
+    fn RunWith(self, $asks sinty.Callback<askedText>, $done fn($Result<void, TranslateProblem>) void) void {
         self.change(fn(&state jobState) void {
             state.done = 0
             state.cancelled = false
         })
-        runRequest(self.Clone(), 0, translate, $done)
+        const asks = sinty.NewCallback<askedText>(fn(asked askedText) void capture($translate) {
+            const ready = asked.ready.Clone()
+            translate(asked.words, fn($result Result<Translation, TranslateProblem>) void capture($ready) { ready.Call(result) })
+        })
+        runRequest(self.Clone(), 0, asks, $done)
     }
 
     /// Joins the document back together.
@@ -786,14 +791,26 @@ fn NewDocumentJob(segments col.Vec<Segment>, limit i32) DocumentJob {
     const units = unitsOf(segments, limit)
     const requests = requestsOf(units, limit)
     const total = requests.Len()
-    const kept = col.CloneVec(segments)
     const key = Number(id)
-    jobs.Edit(fn(&all col.Map<jobState>) void capture(key, $kept, $units, $requests, total) {
+    jobs.Edit(fn(&all col.Map<jobState>) void capture(key, segments, units, requests, total) {
         all.Set(key, jobState {
-            segments = $kept units = $units requests = $requests total = total done = 0 detected = "" cancelled = false progress = .None
+            segments = col.CloneVec(segments) units = col.CloneVec(units) requests = col.CloneVec(requests) total = total done = 0 detected = "" cancelled = false progress = .None
         })
     })
     DocumentJob { key = key }
+}
+
+/// A text given to a service, and who waits for its translation.
+struct askedText {
+    words String
+    ready sinty.Callback<Result<Translation, TranslateProblem>>
+}
+
+fn copyAnswer(result Result<Translation, TranslateProblem>) Result<Translation, TranslateProblem> {
+    match result {
+        Ok(found): .Ok(found.Clone())
+        Err(problem): .Err(problem.Clone())
+    }
 }
 
 /// A request that waits for its answer.
@@ -835,20 +852,21 @@ fn finishUnit(job DocumentJob, unit i32, result String) void {
 
 fn countDone(job DocumentJob, count i32) void { job.change(fn(&state jobState) void capture(count) { state.done += count }) }
 
-fn runRequest(job DocumentJob, index i32, translate fn(String, $fn($Result<Translation, TranslateProblem>) void) void, $done fn($Result<void, TranslateProblem>) void) void {
+fn runRequest(job DocumentJob, index i32, asks sinty.Callback<askedText>, $done fn($Result<void, TranslateProblem>) void) void {
     const request = requestAt(job, index) else {
         done(.Ok)
         return
     }
     if !request.pending {
         countDone(job, 1)
-        runRequest(job, index + 1, translate, $done)
+        runRequest(job, index + 1, asks, $done)
         return
     }
     const kept = job.Clone()
     const units = col.CloneInts(request.units)
-    translate(request.words, fn($result Result<Translation, TranslateProblem>) void capture($done, $kept, $units, translate, index) {
-        const answer = result else problem {
+    const again = asks.Clone()
+    const ready = sinty.NewCallback<Result<Translation, TranslateProblem>>(fn(result Result<Translation, TranslateProblem>) void capture($done, $kept, $units, $again, index) {
+        const answer = copyAnswer(result) else problem {
             done(.Err($problem))
             return
         }
@@ -862,7 +880,7 @@ fn runRequest(job DocumentJob, index i32, translate fn(String, $fn($Result<Trans
             const missing = units.Len() - 1
             kept.change(fn(&state jobState) void capture(missing) { state.total += missing })
             kept.tellProgress()
-            runUnits(kept, $units, 0, index, translate, $done)
+            runUnits(kept, col.CloneInts(units), 0, index, again, fn($ended Result<void, TranslateProblem>) void capture($done) { done($ended) })
             return
         }
         var at = 0
@@ -872,8 +890,9 @@ fn runRequest(job DocumentJob, index i32, translate fn(String, $fn($Result<Trans
         }
         countDone(kept, 1)
         kept.tellProgress()
-        runRequest(kept, index + 1, translate, $done)
+        runRequest(kept, index + 1, again, fn($ended Result<void, TranslateProblem>) void capture($done) { done($ended) })
     })
+    asks.Call(askedText { words = text.Copy(request.words) ready = ready })
 }
 
 fn noteDetected(job DocumentJob, detected String) void {
@@ -899,9 +918,9 @@ fn answerParts(value String, count i32) texts.List {
 }
 
 /// Sends the units of a request one at a time, when their lines came back mixed.
-fn runUnits(job DocumentJob, $units col.Vec<i32>, at i32, index i32, translate fn(String, $fn($Result<Translation, TranslateProblem>) void) void, $done fn($Result<void, TranslateProblem>) void) void {
+fn runUnits(job DocumentJob, $units col.Vec<i32>, at i32, index i32, asks sinty.Callback<askedText>, $done fn($Result<void, TranslateProblem>) void) void {
     if at >= units.Len() {
-        runRequest(job, index + 1, translate, $done)
+        runRequest(job, index + 1, asks, $done)
         return
     }
     const unit = col.IntAt(units, at)
@@ -910,8 +929,9 @@ fn runUnits(job DocumentJob, $units col.Vec<i32>, at i32, index i32, translate f
         discard all.Visit(job.key, fn(state jobState) void capture(unit, &words) { words = text.Copy(col.At(state.units, unit).core) })
     })
     const kept = job.Clone()
-    translate(words, fn($result Result<Translation, TranslateProblem>) void capture($done, $kept, $units, translate, at, index, unit) {
-        const answer = result else problem {
+    const again = asks.Clone()
+    const ready = sinty.NewCallback<Result<Translation, TranslateProblem>>(fn(result Result<Translation, TranslateProblem>) void capture($done, $kept, $units, $again, at, index, unit) {
+        const answer = copyAnswer(result) else problem {
             done(.Err($problem))
             return
         }
@@ -922,8 +942,9 @@ fn runUnits(job DocumentJob, $units col.Vec<i32>, at i32, index i32, translate f
         finishUnit(kept, unit, answer.Text)
         countDone(kept, 1)
         kept.tellProgress()
-        runUnits(kept, $units, at + 1, index, translate, $done)
+        runUnits(kept, col.CloneInts(units), at + 1, index, again, fn($ended Result<void, TranslateProblem>) void capture($done) { done($ended) })
     })
+    asks.Call(askedText { words = words ready = ready })
 }
 
 /// The characters of Windows-1252 from 128 to 159; zero where there is none.
@@ -932,13 +953,13 @@ fn windowsCharacter(unit u64) u64 {
         8364, 0, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 0, 381, 0,
         0, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 0, 382, 376
     ]
-    const place = usize.From(unit - 128) else { return 0 }
+    const place = usize.From(unit - 128)
     codes[place]
 }
 
 fn decodeWindows(data bytes.Bytes) Option<String> {
     const size = data.Len() else { return .None }
-    const out = text.NewBuilder()
+    var out = text.NewBuilder()
     var index u64 = 0
     while index < size {
         const unit = data.At(index) else { return .None }

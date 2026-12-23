@@ -45,11 +45,18 @@ var fileJobs col.Map<fileJob> = col.NewMap<fileJob>()
 @threadlocal
 var lastDialog i32 = 0
 
+fn copyJob(held Option<translate.DocumentJob>) Option<translate.DocumentJob> {
+    match held {
+        Some(found): .Some(found.Clone())
+        None: .None
+    }
+}
+
 methods fileDialog {
     fn key(self) String { translate.Number(self.id) }
 
-    fn changeJob(self, $act fn(&fileJob) void) void {
-        fileJobs.Edit(fn(&all col.Map<fileJob>) void capture(self, $act) { discard all.Edit(self.key(), $act) })
+    fn changeJob(self, act fn(&fileJob) void) void {
+        fileJobs.Edit(fn(&all col.Map<fileJob>) void capture(self, act) { discard all.Edit(self.key(), act) })
     }
 
     fn word(self, $read fn(fileJob) String) String {
@@ -82,10 +89,7 @@ methods fileDialog {
         var found Option<translate.DocumentJob> = .None
         fileJobs.With(fn(all col.Map<fileJob>) void capture(self, &found) {
             discard all.Visit(self.key(), fn(state fileJob) void capture(&found) {
-                match state.job {
-                    Some(job): { found = .Some(job.Clone()) }
-                    None: {}
-                }
+                found = copyJob(state.job)
             })
         })
         found
@@ -136,7 +140,7 @@ methods fileDialog {
         const dialog = self.handle()
         job.OnProgress(fn() void capture(dialog) { dialog.showProgress() })
         const kept = job.Clone()
-        self.changeJob(fn(&state fileJob) void capture($kept) { state.job = .Some($kept) })
+        self.changeJob(fn(&state fileJob) void capture(kept) { state.job = .Some(kept.Clone()) })
         self.run()
     }
 
@@ -157,7 +161,10 @@ methods fileDialog {
         self.showProgress()
         const dialog = self.handle()
         job.Run(self.backend(), self.source(), self.target(), fn($result Result<void, translate.TranslateProblem>) void capture(dialog) {
-            if !dialog.dialog.Window.IsAlive() return
+            if !dialog.dialog.Window.IsAlive() {
+                discard result
+                return
+            }
             result else problem {
                 dialog.changeJob(fn(&state fileJob) void { state.running = false })
                 if problem.Is(.Cancelled) return
@@ -173,9 +180,9 @@ methods fileDialog {
         const job = self.job() else { return }
         const result = job.Assemble()
         const shown = text.Copy(result)
-        self.changeJob(fn(&state fileJob) void capture($result) {
+        self.changeJob(fn(&state fileJob) void capture(result) {
             state.running = false
-            state.result = result
+            state.result = text.Copy(result)
         })
         self.progress.SetFraction(1.0)
         const detected = job.Detected()
@@ -334,9 +341,9 @@ fn newFileDialog(parent sit.Window, path String) fileDialog {
     const file = text.Copy(path)
     const backend = currentBackend()
     const key = made.key()
-    fileJobs.Edit(fn(&all col.Map<fileJob>) void capture(key, $file, $source, $target, $targetName, $backend) {
+    fileJobs.Edit(fn(&all col.Map<fileJob>) void capture(key, file, source, target, targetName, backend) {
         all.Set(key, fileJob {
-            path = file source = source target = target targetName = targetName backend = backend job = .None result = "" running = false
+            path = text.Copy(file) source = text.Copy(source) target = text.Copy(target) targetName = text.Copy(targetName) backend = backend.Clone() job = .None result = "" running = false
         })
     })
     connectFileDialog(made)
@@ -620,17 +627,24 @@ fn translateQuickly(shown quickDialog, value String, serial u32) void {
 fn runQuickly(shown quickDialog, used translate.Backend, serial u32) void {
     const words = quickWords()
     const chosen = used.Clone()
-    translateWhole(used, words, fn($result Result<String, translate.TranslateProblem>) void capture(shown, $chosen, $words, serial) {
-        if !quickIs(serial) return
+    const asked = text.Copy(words)
+    translateWhole(used, words, fn($result Result<String, translate.TranslateProblem>) void capture(shown, $chosen, $asked, serial) {
+        if !quickIs(serial) {
+            discard result
+            return
+        }
         const found = result else problem {
             if problem.Is(.Cancelled) return
-            if !translate.MayFallBack(config().Fallback(), chosen, problem, words) {
+            if !translate.MayFallBack(config().Fallback(), chosen, problem, asked) {
                 shown.showProblem(problem.Message)
                 return
             }
             const reason = text.Copy(problem.Message)
-            translateWhole(translate.NewBackend("mymemory"), words, fn($result Result<String, translate.TranslateProblem>) void capture(shown, $reason, serial) {
-                if !quickIs(serial) return
+            translateWhole(translate.NewBackend("mymemory"), asked, fn($result Result<String, translate.TranslateProblem>) void capture(shown, $reason, serial) {
+                if !quickIs(serial) {
+                    discard result
+                    return
+                }
                 match result {
                     Ok(found): finishQuickly(shown, found)
                     Err(problem): { if !problem.Is(.Cancelled) { shown.showProblem(reason) } }
@@ -656,7 +670,7 @@ fn translateWhole(used translate.Backend, words String, $done fn($Result<String,
         }
         if detected.Len() > 0 && detected.At(0) != "" && detected.At(0) != "auto" {
             const code = detected.At(0)
-            quick.Edit(fn(&held quickState) void capture($code) { held.detected = code })
+            quick.Edit(fn(&held quickState) void capture(code) { held.detected = text.Copy(code) })
         }
         done(.Ok(whole))
     })

@@ -126,13 +126,13 @@ fn translatePiece(work pieceWork, index i32, $done fn($Result<String, intentProb
             translate.NewBackend("mymemory").Translate(asked, kept.from, kept.to,
                 fn($result Result<translate.Translation, translate.TranslateProblem>) void capture($done, $again, index) {
                     match result {
-                        Ok(found): translatePiece(again.joined(found, "MyMemory"), index + 1, $done)
+                        Ok(found): translatePiece(again.joined(found, "MyMemory"), index + 1, fn($answer Result<String, intentProblem>) void capture($done) { done($answer) })
                         Err(problem): done(.Err(failed(problem.Message)))
                     }
                 })
             return
         }
-        translatePiece(kept.joined(found, kept.backend.ServiceName()), index + 1, $done)
+        translatePiece(kept.joined(found, kept.backend.ServiceName()), index + 1, fn($answer Result<String, intentProblem>) void capture($done) { done($answer) })
     })
 }
 
@@ -178,7 +178,7 @@ fn answerText(wanted wishes, $done fn($Result<String, intentProblem>) void) void
         translatePiece(pieceWork {
             body = text.Copy(body) from = text.Copy(source) to = text.Copy(target) backend = backend pieces = pieces
             result = "" detected = "" provider = ""
-        }, 0, $done)
+        }, 0, fn($answer Result<String, intentProblem>) void capture($done) { done($answer) })
     })
 }
 
