@@ -161,7 +161,9 @@ struct Config {
 
 fn unsavedText(key String, fallback String) String {
     unsaved.With(fn(all col.Map<String>) String capture(key, fallback) {
-        if all.Has(key) { col.TextAt(all, key) } else { text.Copy(fallback) }
+        var found = text.Copy(fallback)
+        discard all.Visit(key, fn(value String) void capture(&found) { found = text.Copy(value) })
+        found
     })
 }
 

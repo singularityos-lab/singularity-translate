@@ -86,118 +86,118 @@ fn checkPieces(value String, limit i32) void {
     const pieces = SplitText(value, limit)
     var index = 0
     while index < pieces.Len() {
-        expect(Characters(pieces.At(index)) <= limit, "Characters(pieces.At(index)) <= limit")
-        expect(pieces.At(index) != "", "pieces.At(index) != ''")
+        verify(Characters(pieces.At(index)) <= limit, "Characters(pieces.At(index)) <= limit")
+        verify(pieces.At(index) != "", "pieces.At(index) != ''")
         index += 1
     }
-    expect(joined(pieces) == value, "joined(pieces) == value")
+    verify(joined(pieces) == value, "joined(pieces) == value")
 }
 
 test "/document/chunker" {
-    expect(SplitText("short", 10).Len() == 1, "SplitText('short', 10).Len() == 1")
-    expect(SplitText("", 10).Len() == 1, "SplitText('', 10).Len() == 1")
+    verify(SplitText("short", 10).Len() == 1, "SplitText('short', 10).Len() == 1")
+    verify(SplitText("", 10).Len() == 1, "SplitText('', 10).Len() == 1")
     const value = "First sentence here. Second sentence is a bit longer! Third one? Fourth sentence ends the paragraph.\n\nNew paragraph starts here and goes on for a while without stopping at all."
     checkPieces(value, 12)
     checkPieces(value, 25)
     checkPieces(value, 40)
     checkPieces(value, 70)
     checkPieces(value, 100)
-    expect(SplitText(value, 70).At(0) == "First sentence here. Second sentence is a bit longer! Third one? ", "SplitText(value, 70).At(0) == 'First sentence here. Second sentence is a bit longer! Third one? '")
-    expect(text.EndsWith(SplitText(value, 120).At(0), "paragraph.\n\n"), "text.EndsWith(SplitText(value, 120).At(0), 'paragraph.nn')")
+    verify(SplitText(value, 70).At(0) == "First sentence here. Second sentence is a bit longer! Third one? ", "SplitText(value, 70).At(0) == 'First sentence here. Second sentence is a bit longer! Third one? '")
+    verify(text.EndsWith(SplitText(value, 120).At(0), "paragraph.\n\n"), "text.EndsWith(SplitText(value, 120).At(0), 'paragraph.nn')")
     const hard = SplitText("abcdefghijklmnopqrstuvwxyz", 10)
-    expect(hard.Len() == 3 && hard.At(0) == "abcdefghij" && hard.At(2) == "uvwxyz", "hard.Len() == 3 && hard.At(0) == 'abcdefghij' && hard.At(2) == 'uvwxyz'")
+    verify(hard.Len() == 3 && hard.At(0) == "abcdefghij" && hard.At(2) == "uvwxyz", "hard.Len() == 3 && hard.At(0) == 'abcdefghij' && hard.At(2) == 'uvwxyz'")
     const wide = SplitText("ééééé ééééé ééééé", 7)
-    expect(wide.At(0) == "ééééé " && wide.Len() == 3, "wide.At(0) == 'ééééé ' && wide.Len() == 3")
+    verify(wide.At(0) == "ééééé " && wide.Len() == 3, "wide.At(0) == 'ééééé ' && wide.Len() == 3")
     const han = SplitText("你好世界。今天很好。我们走吧。", 8)
-    expect(han.At(0) == "你好世界。" && han.Len() == 3, "han.At(0) == '你好世界。' && han.Len() == 3")
+    verify(han.At(0) == "你好世界。" && han.Len() == 3, "han.At(0) == '你好世界。' && han.Len() == 3")
 }
 
 test "/document/markdown" {
     const document = fixture("docs/guide.md")
     const list = ReadMarkdown(document)
-    expect(keptText(list) == document, "keptText(list) == document")
+    verify(keptText(list) == document, "keptText(list) == document")
     const first = col.At(list, 0)
-    expect(text.StartsWith(first.Text, "---\ntitle: Getting started") && !first.Translatable, "text.StartsWith(first.Text, '---ntitle: Getting started') && !first.Translatable")
-    expect(hasSegment(list, "Getting started", true), "hasSegment(list, 'Getting started', true)")
-    expect(hasSegment(list, "](https://docs.example.org/install#linux \"Install\")", false), "hasSegment(list, '](https://docs.example.org/install#linux 'Install')', false)")
-    expect(hasSegment(list, "installation guide", true), "hasSegment(list, 'installation guide', true)")
-    expect(holds(list, "Welcome to the **project**. Read the ", true), "holds(list, 'Welcome to the **project**. Read the ', true)")
-    expect(hasSegment(list, "`git`", false), "hasSegment(list, '`git`', false)")
-    expect(holds(list, "<https://example.org/faq>", false), "holds(list, '<https://example.org/faq>', false)")
-    expect(holds(list, "First numbered step", true), "holds(list, 'First numbered step', true)")
-    expect(holds(list, "Second numbered step", true), "holds(list, 'Second numbered step', true)")
-    expect(holds(list, "Unchecked task", true), "holds(list, 'Unchecked task', true)")
-    expect(holds(list, "Nested quote here.", true), "holds(list, 'Nested quote here.', true)")
+    verify(text.StartsWith(first.Text, "---\ntitle: Getting started") && !first.Translatable, "text.StartsWith(first.Text, '---ntitle: Getting started') && !first.Translatable")
+    verify(hasSegment(list, "Getting started", true), "hasSegment(list, 'Getting started', true)")
+    verify(hasSegment(list, "](https://docs.example.org/install#linux \"Install\")", false), "hasSegment(list, '](https://docs.example.org/install#linux 'Install')', false)")
+    verify(hasSegment(list, "installation guide", true), "hasSegment(list, 'installation guide', true)")
+    verify(holds(list, "Welcome to the **project**. Read the ", true), "holds(list, 'Welcome to the **project**. Read the ', true)")
+    verify(hasSegment(list, "`git`", false), "hasSegment(list, '`git`', false)")
+    verify(holds(list, "<https://example.org/faq>", false), "holds(list, '<https://example.org/faq>', false)")
+    verify(holds(list, "First numbered step", true), "holds(list, 'First numbered step', true)")
+    verify(holds(list, "Second numbered step", true), "holds(list, 'Second numbered step', true)")
+    verify(holds(list, "Unchecked task", true), "holds(list, 'Unchecked task', true)")
+    verify(holds(list, "Nested quote here.", true), "holds(list, 'Nested quote here.', true)")
     const never = texts.Split("git clone;do not translate;indented code block;images/main.png;https://;[faq];---;|;- [;# ;> ;1. ;2) ;===;<span;Frequently asked", 59)
     var index = 0
     while index < never.Len() {
-        expect(!holds(list, never.At(index), true), "!holds(list, never.At(index), true)")
+        verify(!holds(list, never.At(index), true), "!holds(list, never.At(index), true)")
         index += 1
     }
-    expect(holds(list, "Screenshot of the main window", true), "holds(list, 'Screenshot of the main window', true)")
-    expect(holds(list, "The command line tool", true), "holds(list, 'The command line tool', true)")
-    expect(holds(list, "Setext heading", true), "holds(list, 'Setext heading', true)")
-    expect(holds(list, "inline html", true), "holds(list, 'inline html', true)")
-    expect(hasSegment(list, "https://example.org/help", false), "hasSegment(list, 'https://example.org/help', false)")
-    expect(holds(list, "the FAQ", true), "holds(list, 'the FAQ', true)")
+    verify(holds(list, "Screenshot of the main window", true), "holds(list, 'Screenshot of the main window', true)")
+    verify(holds(list, "The command line tool", true), "holds(list, 'The command line tool', true)")
+    verify(holds(list, "Setext heading", true), "holds(list, 'Setext heading', true)")
+    verify(holds(list, "inline html", true), "holds(list, 'inline html', true)")
+    verify(hasSegment(list, "https://example.org/help", false), "hasSegment(list, 'https://example.org/help', false)")
+    verify(holds(list, "the FAQ", true), "holds(list, 'the FAQ', true)")
 }
 
 test "/document/plain" {
     const notes = fixture("docs/notes.txt")
     const list = ReadPlain(notes)
-    expect(keptText(list) == notes, "keptText(list) == notes")
+    verify(keptText(list) == notes, "keptText(list) == notes")
     const first = col.At(list, 0)
-    expect(first.Translatable && first.Text == "First paragraph line one\ncontinues on line two.", "first.Translatable && first.Text == 'First paragraph line onencontinues on line two.'")
-    expect(hasSegment(list, "Third paragraph after two blank lines.", true), "hasSegment(list, 'Third paragraph after two blank lines.', true)")
-    expect(IsMarkdown("README.MD") && !IsMarkdown("notes.txt"), "IsMarkdown('README.MD') && !IsMarkdown('notes.txt')")
+    verify(first.Translatable && first.Text == "First paragraph line one\ncontinues on line two.", "first.Translatable && first.Text == 'First paragraph line onencontinues on line two.'")
+    verify(hasSegment(list, "Third paragraph after two blank lines.", true), "hasSegment(list, 'Third paragraph after two blank lines.', true)")
+    verify(IsMarkdown("README.MD") && !IsMarkdown("notes.txt"), "IsMarkdown('README.MD') && !IsMarkdown('notes.txt')")
 }
 
 test "/document/job" {
     const document = fixture("docs/guide.md")
     pretendWith(60, false)
     const job = NewDocumentJob(ReadMarkdown(document), 60)
-    expect(job.MaxRequestChars() <= 60, "job.MaxRequestChars() <= 60")
+    verify(job.MaxRequestChars() <= 60, "job.MaxRequestChars() <= 60")
     const written = runJob(job)
-    expect(job.Finished() && job.Done() == job.Total() && job.Detected() == "en", "job.Finished() && job.Done() == job.Total() && job.Detected() == 'en'")
-    expect(longest() <= 60, "longest() <= 60")
-    expect(calls() == job.RequestCount(), "calls() == job.RequestCount()")
-    expect(text.Contains(written, "# GETTING STARTED\n"), "text.Contains(written, '# GETTING STARTEDn')")
-    expect(text.Contains(written, "[INSTALLATION GUIDE](https://docs.example.org/install#linux \"Install\")"), "text.Contains(written, '[INSTALLATION GUIDE](https://docs.example.org/install#linux 'Install')')")
-    expect(text.Contains(written, "```sh\ngit clone https://example.org/repo.git\necho \"do not translate\"\n```"), "text.Contains(written, '```shngit clone https://example.org/repo.gitnecho 'do not translate'n```')")
-    expect(text.Contains(written, "    indented code block stays\n    as it is\n"), "text.Contains(written, ' indented code block staysn as it isn')")
-    expect(text.Contains(written, "- A COMPUTER WITH `git` INSTALLED\n"), "text.Contains(written, '- A COMPUTER WITH `git` INSTALLEDn')")
-    expect(text.Contains(written, "  - NESTED ITEM WITH A LINK TO <https://example.org/faq>\n"), "text.Contains(written, ' - NESTED ITEM WITH A LINK TO <https://example.org/faq>n')")
-    expect(text.Contains(written, "- [x] DONE TASK\n"), "text.Contains(written, '- [x] DONE TASKn')")
-    expect(text.Contains(written, "> > NESTED QUOTE HERE.\n"), "text.Contains(written, '> > NESTED QUOTE HERE.n')")
-    expect(text.Contains(written, "|------|-------------|\n| `cli` | THE COMMAND LINE TOOL |"), "text.Contains(written, '|------|-------------|n| `cli` | THE COMMAND LINE TOOL |')")
-    expect(text.Contains(written, "![SCREENSHOT OF THE MAIN WINDOW](images/main.png)"), "text.Contains(written, '![SCREENSHOT OF THE MAIN WINDOW](images/main.png)')")
-    expect(text.Contains(written, "VISIT https://example.org/help, OR SEE [THE FAQ][faq] AND <span class=\"note\">INLINE HTML</span>."), "text.Contains(written, 'VISIT https://example.org/help, OR SEE [THE FAQ][faq] AND <span class='note'>INLINE HTML</span>.')")
-    expect(text.Contains(written, "[faq]: https://example.org/faq \"Frequently asked\""), "text.Contains(written, '[faq]: https://example.org/faq 'Frequently asked'')")
-    expect(text.StartsWith(written, "---\ntitle: Getting started\ntags: [intro]\n---\n"), "text.StartsWith(written, '---ntitle: Getting startedntags: [intro]n---n')")
-    expect(texts.Split(written, 10).Len() == texts.Split(document, 10).Len(), "texts.Split(written, 10).Len() == texts.Split(document, 10).Len()")
+    verify(job.Finished() && job.Done() == job.Total() && job.Detected() == "en", "job.Finished() && job.Done() == job.Total() && job.Detected() == 'en'")
+    verify(longest() <= 60, "longest() <= 60")
+    verify(calls() == job.RequestCount(), "calls() == job.RequestCount()")
+    verify(text.Contains(written, "# GETTING STARTED\n"), "text.Contains(written, '# GETTING STARTEDn')")
+    verify(text.Contains(written, "[INSTALLATION GUIDE](https://docs.example.org/install#linux \"Install\")"), "text.Contains(written, '[INSTALLATION GUIDE](https://docs.example.org/install#linux 'Install')')")
+    verify(text.Contains(written, "```sh\ngit clone https://example.org/repo.git\necho \"do not translate\"\n```"), "text.Contains(written, '```shngit clone https://example.org/repo.gitnecho 'do not translate'n```')")
+    verify(text.Contains(written, "    indented code block stays\n    as it is\n"), "text.Contains(written, ' indented code block staysn as it isn')")
+    verify(text.Contains(written, "- A COMPUTER WITH `git` INSTALLED\n"), "text.Contains(written, '- A COMPUTER WITH `git` INSTALLEDn')")
+    verify(text.Contains(written, "  - NESTED ITEM WITH A LINK TO <https://example.org/faq>\n"), "text.Contains(written, ' - NESTED ITEM WITH A LINK TO <https://example.org/faq>n')")
+    verify(text.Contains(written, "- [x] DONE TASK\n"), "text.Contains(written, '- [x] DONE TASKn')")
+    verify(text.Contains(written, "> > NESTED QUOTE HERE.\n"), "text.Contains(written, '> > NESTED QUOTE HERE.n')")
+    verify(text.Contains(written, "|------|-------------|\n| `cli` | THE COMMAND LINE TOOL |"), "text.Contains(written, '|------|-------------|n| `cli` | THE COMMAND LINE TOOL |')")
+    verify(text.Contains(written, "![SCREENSHOT OF THE MAIN WINDOW](images/main.png)"), "text.Contains(written, '![SCREENSHOT OF THE MAIN WINDOW](images/main.png)')")
+    verify(text.Contains(written, "VISIT https://example.org/help, OR SEE [THE FAQ][faq] AND <span class=\"note\">INLINE HTML</span>."), "text.Contains(written, 'VISIT https://example.org/help, OR SEE [THE FAQ][faq] AND <span class='note'>INLINE HTML</span>.')")
+    verify(text.Contains(written, "[faq]: https://example.org/faq \"Frequently asked\""), "text.Contains(written, '[faq]: https://example.org/faq 'Frequently asked'')")
+    verify(text.StartsWith(written, "---\ntitle: Getting started\ntags: [intro]\n---\n"), "text.StartsWith(written, '---ntitle: Getting startedntags: [intro]n---n')")
+    verify(texts.Split(written, 10).Len() == texts.Split(document, 10).Len(), "texts.Split(written, 10).Len() == texts.Split(document, 10).Len()")
 
     pretendWith(60, true)
     const mixed = NewDocumentJob(ReadMarkdown(document), 60)
-    expect(runJob(mixed) == written, "runJob(mixed) == written")
-    expect(calls() > mixed.RequestCount(), "calls() > mixed.RequestCount()")
-    expect(mixed.Done() == mixed.Total(), "mixed.Done() == mixed.Total()")
+    verify(runJob(mixed) == written, "runJob(mixed) == written")
+    verify(calls() > mixed.RequestCount(), "calls() > mixed.RequestCount()")
+    verify(mixed.Done() == mixed.Total(), "mixed.Done() == mixed.Total()")
 
     pretendWith(20, false)
     const long = "This paragraph is much longer than the tiny limit allows, so it must be split into several requests.\n\nShort one.\n"
-    expect(runJob(NewDocumentJob(ReadPlain(long), 20)) == gio.Utf8Strup(long), "runJob(NewDocumentJob(ReadPlain(long), 20)) == gio.Utf8Strup(long)")
-    expect(longest() <= 20, "longest() <= 20")
+    verify(runJob(NewDocumentJob(ReadPlain(long), 20)) == gio.Utf8Strup(long), "runJob(NewDocumentJob(ReadPlain(long), 20)) == gio.Utf8Strup(long)")
+    verify(longest() <= 20, "longest() <= 20")
 }
 
 test "/document/decode" {
-    expect(DecodeDocument(bytes.FromText("caffè")) == "caffè", "DecodeDocument(bytes.FromText('caffè')) == 'caffè'")
-    expect(DecodeDocument(bytes.FromText(texts.FromCode(65279) + "caffè")) == "caffè", "DecodeDocument(bytes.FromText(texts.FromCode(65279) + 'caffè')) == 'caffè'")
+    verify(DecodeDocument(bytes.FromText("caffè")) == "caffè", "DecodeDocument(bytes.FromText('caffè')) == 'caffè'")
+    verify(DecodeDocument(bytes.FromText(texts.FromCode(65279) + "caffè")) == "caffè", "DecodeDocument(bytes.FromText(texts.FromCode(65279) + 'caffè')) == 'caffè'")
     const room = bytes.NewBuilder(16) else { fail("no memory") }
     var old = room
     for unit in [99, 97, 102, 102, 232, 32, 128, 53] {
         const code = u64.From(unit) else { 0 }
         const added = old.WriteByte(code)
-        expect(added.IsOk(), "added.IsOk()")
+        verify(added.IsOk(), "added.IsOk()")
     }
     const data = old.Finish() else { fail("no memory") }
-    expect(DecodeDocument(data) == "caffè €5", "DecodeDocument(data) == 'caffè €5'")
+    verify(DecodeDocument(data) == "caffè €5", "DecodeDocument(data) == 'caffè €5'")
 }
