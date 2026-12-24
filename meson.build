@@ -219,3 +219,7 @@ install_data('plugin/translate-tile.plugin',
 install_data('data/share-targets/dev.sinty.translate.text.ini',
   install_dir: get_option('datadir') / 'singularity' / 'share-targets'
 )
+
+install_subdir('guide/C',
+  install_dir: get_option('datadir') / 'singularity' / 'help'
+)
