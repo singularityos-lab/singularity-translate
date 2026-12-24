@@ -980,7 +980,7 @@ fn playSpeech(sound bytes.Bytes) void {
         None: {}
     }
     const folder = gio.BuildFilename(gio.XdgUserCacheDir(), "singularity-translate")
-    discard sinty.MakePrivateFolder(folder)
+    discard gio.MkdirWithParents(folder, 448)
     const path = gio.BuildFilename(folder, if turn == 1 { "speech-1.mp3" } else { "speech-0.mp3" })
     gio.FileSetContents(path, sound) else problem {
         showToast(problem.Message)

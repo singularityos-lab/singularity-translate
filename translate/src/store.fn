@@ -255,7 +255,7 @@ struct entryStore {
             out.EndObject()
         })
         out.EndArray()
-        if !sinty.MakePrivateFolder(gio.PathDirname(self.path)) || !sinty.WritePrivateFile(self.path, out.Text()) {
+        if gio.MkdirWithParents(gio.PathDirname(self.path), 448) != 0 || !sinty.WritePrivateFile(self.path, out.Text()) {
             print("translate: " + self.path + " could not be written")
         }
         self.tell()
@@ -511,7 +511,7 @@ fn SaveLanguages(backend String, instance String, list col.Vec<Language>) void {
     })
     out.EndArray()
     const path = languageFile(backend, instance)
-    discard sinty.MakePrivateFolder(gio.PathDirname(path))
+    discard gio.MkdirWithParents(gio.PathDirname(path), 448)
     const written = bytes.FromText(out.Text())
     match gio.FileSetContents(path, written) {
         Ok: {}
