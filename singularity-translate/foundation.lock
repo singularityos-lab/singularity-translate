@@ -10,22 +10,22 @@ package keyfile 0.1.0 sha256:adebcc0ca465c69ffb0e6fcbbbf395b716f3866085805a340e6
 package linux 0.2.20 sha256:887a0da74bf6ea129168806b16dbd9c2d13f0626cb306fba11c3186c1b7be5ba registry foundation
 package reals 0.1.5 sha256:d3367b4b3f477dd2f021b2acf5dca46ae6a6b8dfa79ae07d300cbed926de5551 registry foundation
 package singularity.translate 0.2.0 sha256:2a425a6bec463a87bbdc40a0ae4392d7e07a8055e7613cab0db52138ba801c43 path ../translate
-package sinty 0.1.62 sha256:4d2922f1bfc650921f3d9375fa22e7a325dad479746249d6e27658ec95c0bb97 path ../../libsinty-own/repo/sinty
-package sinty.cells 0.1.0 sha256:731bc9fa1e60b2a1f1b4e6a42f0816804f359685652a6257df5a89ba1bd5b6b1 path ../../libsinty-own/repo/cells
+package sinty 0.1.62 sha256:dcd7b95507e7fc6c2bac292a07977c839c6b6cc52493900a25b6a309ae10e15b path ../../libsinty-own/repo/sinty
+package sinty.cells 0.1.0 sha256:93815137316952ac02bb30ee984c023bdfd62b698c64da9df565f186ae183ce7 path ../../libsinty-own/repo/cells
 package sinty.collections 0.1.2 sha256:88bdbf198127a2d81d8f094c2f9847a64dd219dced83d58aefc0b7ada103f95e registry foundation
 package sinty.i18n 0.1.6 sha256:0151c0a8bd022672e06dccab4285e99459fb9c7bcff6d5d968f895e181f3a9d7 path ../../libsinty-own/repo/i18n
 package sinty.iride 0.1.0 sha256:7aba9b49f49afe30cc9bd9a90ac1a45025cb9e1d145fc317c4a359046afb8f97 registry foundation
 package sinty.iride.native 0.1.0 sha256:0e31e722639b18e6440a7de27a08fb1cd1ec88b3b88a131d65fdf62bf191543c registry foundation
 package sinty.json 0.1.4 sha256:72c84bfb81a2cfba6cd2f069fd92175659d794d2c9907fa65f4947e1781dd249 path ../../libsinty-own/repo/json
-package sinty.keychain 0.2.0 sha256:9798be694269acc9b08b49588c78c21b0da2ad29d92f4f39e70d73ebf06967cb path ../../libsinty-own/repo/keychain
+package sinty.keychain 0.2.0 sha256:1daa47755a240c24a8de8461fae413797d910b7a3f8c5cfdb0c766bb85630b43 path ../../libsinty-own/repo/keychain
 package sinty.numeric 0.1.4 sha256:a85a4c96ceb8f57141126df86f92ec1bac8d3c6777cd857ee5376d6b7acffda5 path ../../libsinty-own/repo/numeric
 package sinty.qr 0.1.2 sha256:7ccfeb79f88b4200295817d6cdab83ef7da649728721fde84254cdb20a2028b0 path ../../libsinty-own/repo/qr
-package sinty.services 0.1.23 sha256:2b90369f70d7792ec8587a1e70b13a84b97a0fbb390bfa743316b6a3d6db8eb9 path ../../libsinty-own/repo/services
+package sinty.services 0.1.23 sha256:faf1ecd1ec398e7817dd8d1dc8a66dc0d1fb3ca970c31394160ca224f1f6fc27 path ../../libsinty-own/repo/services
 package sinty.style 0.1.2 sha256:077093773d82de489ea2cb465d8277e1937a04993d8b4506bf6fab55713f4a47 registry foundation
-package sinty.system 0.1.15 sha256:6e4e528a196bd8a417a837fd0a235f8861398dd9dde0a2746941a01095b9f2ba path ../../libsinty-own/repo/system
+package sinty.system 0.1.15 sha256:de74260a9ba90bc6daf516ab89a32c13f729a246cafa8e051ff90af600dffef1 path ../../libsinty-own/repo/system
 package sinty.xml 0.1.0 sha256:6bbb8f0acc64ce7400ee6da40487df954afe8688f8ce2ec85b68133f02534e17 path ../../libsinty-own/repo/xml
-package sit 1.0.0 sha256:5e2db2f9fdb4cc32ff6f6b04e7ccbe9161fafc05515e9a4b2cb1fa0059f07365 path ../../libsinty-own/sit/foundation/sit
-package sit.gio 1.0.0 sha256:7603c05852e98c4e99bbec82e0763327d1a99d671650161fbd07cb90c660c8fd path ../../libsinty-own/sit/foundation/gio
+package sit 1.0.0 sha256:07aac9501f9f49204760ecf39477daa2bef391d249167458a8de430aacabe60e path ../../libsinty-own/sit/foundation/sit
+package sit.gio 1.0.0 sha256:d2378071891e51a7690d07cde1e4d88ce2461981ee6a68493250d1d8418d8070 path ../../libsinty-own/sit/foundation/gio
 package sit.glib 0.1.18 sha256:e29d3cd0dbca3ffbefb05885ba12e85ca0a880a9d28b9ea2beff51fd36a422a2 registry foundation
 package sit.gobject 0.1.10 sha256:c3f414005c9208f8a83c2671124ca4637b25c8c68d4a5a5d1f971ed3d592407a registry foundation
 package sit.layout 0.1.0 sha256:755b738ed473fac85beeff69093ee53ebec8cef7182572b6d2e0eee2c7ef0970 path ../../libsinty-own/sit/foundation/layout
@@ -85,6 +85,7 @@ edge sinty.i18n texts
 edge sinty.json sinty.collections
 edge sinty.keychain sinty
 edge sinty.keychain sinty.collections
+edge sinty.keychain sit
 edge sinty.keychain texts
 edge sinty.numeric reals
 edge sinty.qr sinty.i18n
