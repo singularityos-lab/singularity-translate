@@ -73,7 +73,7 @@ fn languageNames() sinty.Variant {
 }
 
 /// Translates with the service chosen in Settings, or with MyMemory when it may stand in.
-fn answerTranslation(config translate.Config, value String, source String, target String, $done fn($Result<sinty.Variant, String>) void) void {
+fn answerTranslation(config translate.Config, value String, source String, target String, $done fn(Result<sinty.Variant, String>) void) void {
     if texts.Trim(value) == "" {
         done(.Ok(answer("", "", "")))
         return
