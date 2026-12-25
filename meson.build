@@ -92,6 +92,7 @@ else
   ]
   foreach program : programs
     if program[1] == ''
+      run_command('foundation', 'package', 'prepare', meson.current_source_dir(), check: true)
       custom_target(program[0],
         output: program[0],
         command: [foundationc, 'build', meson.current_source_dir() / program[0],
