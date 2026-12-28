@@ -7,7 +7,7 @@ target linux
 source src
 dependency sit ^1.0.0 registry foundation
 dependency sit.gio ^1.0.0 registry foundation
-dependency sinty ^0.2.0 registry foundation
+dependency sinty ^0.2.11 registry foundation
 dependency sinty.i18n ^0.1.7 registry foundation
 dependency sinty.json ^0.1.5 registry foundation
 dependency sinty.collections ^0.1.1 registry foundation

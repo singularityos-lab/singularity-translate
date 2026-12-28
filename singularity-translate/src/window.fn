@@ -1008,7 +1008,7 @@ fn firstLine(value String) String {
 fn rebuildHistory() void {
     const shown = currentTranslate() else { return }
     const box = shown.history.Content
-    sinty.ClearBox(box)
+    sinty.DropChildren(box)
     box.Append(sinty.NewSidebarSectionLabel(tr("History")))
     const items = history().Items()
     if items.Len() == 0 {
@@ -1201,7 +1201,7 @@ struct phraseGroup implements col.Cloner<phraseGroup> {
 fn rebuildPhrasebook() void {
     const shown = currentTranslate() else { return }
     const total = phrasebook().Items().Len()
-    sinty.ClearBox(shown.phrases.list)
+    sinty.DropChildren(shown.phrases.list)
     shown.exportBubble.SetSensitive(total > 0)
     const found = phrasebook().Search(phraseQuery())
     if found.Len() == 0 {
