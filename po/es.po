@@ -1,0 +1,469 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-translate\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%d / %d"
+msgstr "%d / %d"
+
+#, c-format
+msgid "%d character"
+msgid_plural "%d characters"
+msgstr[0] "%d carácter"
+msgstr[1] "%d caracteres"
+
+#, c-format
+msgid "%s (Detected)"
+msgstr "%s (detectado)"
+
+#, c-format
+msgid "%s accepts up to %d characters at a time."
+msgstr "%s acepta hasta %d caracteres a la vez."
+
+#, c-format
+msgid "%s accepts up to %d characters at a time. Shorten the text or choose another service in Settings."
+msgstr "%s acepta hasta %d caracteres a la vez. Acorta el texto o elige otro servicio en Configuración."
+
+#, c-format
+msgid "%s answered with error %u."
+msgstr "%s respondió con el error %u."
+
+#, c-format
+msgid "%s cannot read text aloud."
+msgstr "%s no puede leer texto en voz alta."
+
+#, c-format
+msgid "%s could not be reached."
+msgstr "No se pudo contactar con %s."
+
+#, c-format
+msgid "%s did not answer in time."
+msgstr "%s no respondió a tiempo."
+
+#, c-format
+msgid "%s error %u."
+msgstr "%s, error %u."
+
+#, c-format
+msgid "%s needs an API key. Set one with Set API Key or choose another service in Settings."
+msgstr "%s necesita una clave de API. Defínela con Definir clave de API o elige otro servicio en Configuración."
+
+#, c-format
+msgid "%s received too many requests. Wait a moment and try again."
+msgstr "%s recibió demasiadas solicitudes. Espera un momento y vuelve a intentarlo."
+
+#, c-format
+msgid "%s refused the request. Check the API key."
+msgstr "%s rechazó la solicitud. Comprueba la clave de API."
+
+#, c-format
+msgid "%s to %s"
+msgstr "%s a %s"
+
+#, c-format
+msgid "%s, by %s"
+msgstr "%s, de %s"
+
+msgid "A text or Markdown file in one go"
+msgstr "Un archivo de texto o Markdown de una vez"
+
+msgid "API Key"
+msgstr "Clave API"
+
+msgid "API Key Needed"
+msgstr "Se necesita una clave de API"
+
+msgid "API Key Refused"
+msgstr "Clave de API rechazada"
+
+msgid "Add to Phrasebook"
+msgstr "Añadir al libro de frases"
+
+msgid "Added to the phrasebook"
+msgstr "Añadida al libro de frases"
+
+msgid "Back to Translation (Ctrl+B)"
+msgstr "Volver a la traducción (Ctrl+B)"
+
+msgid "Can't save the API key to the keyring"
+msgstr "No se puede guardar la clave de API en el depósito de claves"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Choose the language of the text first"
+msgstr "Elige primero el idioma del texto"
+
+msgid "Clear"
+msgstr "Borrar"
+
+msgid "Clear History"
+msgstr "Borrar historial"
+
+msgid "Clear History?"
+msgstr "¿Borrar el historial?"
+
+msgid "Clear Search"
+msgstr "Borrar búsqueda"
+
+msgid "Clears recent translations."
+msgstr "Borra las traducciones recientes."
+
+msgid "Clipboard"
+msgstr "Portapapeles"
+
+msgid "Close"
+msgstr "Cerrar"
+
+msgid "Close Window"
+msgstr "Cerrar ventana"
+
+msgid "Copied"
+msgstr "Copiado"
+
+msgid "Copy"
+msgstr "Copiar"
+
+msgid "Copy Translation"
+msgstr "Copiar traducción"
+
+msgid "Copy some text first, then use the tile again."
+msgstr "Copia primero un texto y luego usa el botón otra vez."
+
+msgid "Could Not Export"
+msgstr "No se pudo exportar"
+
+msgid "Could Not Translate"
+msgstr "No se pudo traducir"
+
+msgid "Could not translate"
+msgstr "No se pudo traducir"
+
+msgid "Couldn't play the speech"
+msgstr "No se pudo reproducir la voz"
+
+msgid "Couldn't read the answer."
+msgstr "No se pudo leer la respuesta."
+
+msgid "Couldn't read the language list."
+msgstr "No se pudo leer la lista de idiomas."
+
+msgid "Couldn't read the speech."
+msgstr "No se pudo leer la voz."
+
+msgid "Couldn't read the translation."
+msgstr "No se pudo leer la traducción."
+
+msgid "Detect Language"
+msgstr "Detectar idioma"
+
+msgid "Edit"
+msgstr "Editar"
+
+msgid "Empty phrasebook. Ctrl+D stars a translation."
+msgstr "Libro de frases vacío. Ctrl+D añade una traducción."
+
+msgid "Export Phrasebook"
+msgstr "Exportar libro de frases"
+
+msgid "Export Phrasebook as CSV (Ctrl+Shift+E)"
+msgstr "Exportar el libro de frases a CSV (Ctrl+Mayús+E)"
+
+msgid "Export Phrasebook…"
+msgstr "Exportar libro de frases…"
+
+msgid "File"
+msgstr "Archivo"
+
+#, c-format
+msgid "File too large. The limit is %s."
+msgstr "Archivo demasiado grande. El límite es %s."
+
+msgid "Find in Phrasebook"
+msgstr "Buscar en el libro de frases"
+
+#, c-format
+msgid "From %s"
+msgstr "De %s"
+
+msgid "From your history"
+msgstr "De tu historial"
+
+msgid "From your phrasebook"
+msgstr "De tu libro de frases"
+
+msgid "History"
+msgstr "Historial"
+
+msgid "History is turned off in Settings"
+msgstr "El historial está desactivado en Configuración"
+
+msgid "LibreTranslate API Key"
+msgstr "Clave de API de LibreTranslate"
+
+msgid "Listen"
+msgstr "Escuchar"
+
+msgid "Listen to Translation"
+msgstr "Escuchar la traducción"
+
+#, c-format
+msgid "MyMemory answered with error %s."
+msgstr "MyMemory respondió con el error %s."
+
+msgid "MyMemory daily limit reached. Try tomorrow or choose another service."
+msgstr "Límite diario de MyMemory alcanzado. Prueba mañana o elige otro servicio."
+
+msgid "New Translation"
+msgstr "Traducción nueva"
+
+msgid "No Results"
+msgstr "Sin resultados"
+
+msgid "No Saved Phrases"
+msgstr "No hay frases guardadas"
+
+msgid "No saved phrase matches your search."
+msgstr "Ninguna frase guardada coincide con tu búsqueda."
+
+msgid "No text in the clipboard."
+msgstr "No hay texto en el portapapeles."
+
+msgid "No translations"
+msgstr "Sin traducciones"
+
+msgid "Nothing to Translate"
+msgstr "Nada que traducir"
+
+msgid "Offline."
+msgstr "Sin conexión."
+
+msgid "Open"
+msgstr "Abrir"
+
+msgid "Open in Translate"
+msgstr "Abrir en Traductor"
+
+msgid "Paste"
+msgstr "Pegar"
+
+msgid "Phrasebook"
+msgstr "Libro de frases"
+
+msgid "Phrasebook (Ctrl+B)"
+msgstr "Libro de frases (Ctrl+B)"
+
+msgid "Phrasebook exported"
+msgstr "Libro de frases exportado"
+
+msgid "Quick Translation"
+msgstr "Traducción rápida"
+
+msgid "Quit"
+msgstr "Salir"
+
+msgid "Reading the file…"
+msgstr "Leyendo el archivo…"
+
+msgid "Remove"
+msgstr "Quitar"
+
+msgid "Remove from Phrasebook"
+msgstr "Quitar del libro de frases"
+
+msgid "Removed from the phrasebook"
+msgstr "Quitada del libro de frases"
+
+msgid "Same as Translate"
+msgstr "Igual que en Traductor"
+
+msgid "Save"
+msgstr "Guardar"
+
+msgid "Save As…"
+msgstr "Guardar como…"
+
+msgid "Save Translation"
+msgstr "Guardar traducción"
+
+#, c-format
+msgid "Saved as %s"
+msgstr "Guardado como %s"
+
+msgid "Search Languages"
+msgstr "Buscar idiomas"
+
+msgid "Search Phrasebook"
+msgstr "Buscar en el libro de frases"
+
+msgid "Service Unavailable"
+msgstr "Servicio no disponible"
+
+msgid "Set API Key"
+msgstr "Definir clave de API"
+
+msgid "Set API Key…"
+msgstr "Definir clave de API…"
+
+msgid "Settings"
+msgstr "Ajustes"
+
+msgid "Share Translation"
+msgstr "Compartir traducción"
+
+#, c-format
+msgid "Stored in the keyring. Leave empty to remove the %s key."
+msgstr "Guardada en el depósito de claves. Déjalo vacío para quitar la clave de %s."
+
+msgid "Swap Languages"
+msgstr "Intercambiar idiomas"
+
+msgid "Text Too Long"
+msgstr "Texto demasiado largo"
+
+msgid "Text and Markdown Files"
+msgstr "Archivos de texto y Markdown"
+
+msgid "Text to translate"
+msgstr "Texto para traducir"
+
+#, c-format
+msgid "The file could not be read: %s"
+msgstr "No se pudo leer el archivo: %s"
+
+#, c-format
+msgid "The file could not be saved: %s"
+msgstr "No se pudo guardar el archivo: %s"
+
+msgid "The instance address is not valid."
+msgstr "La dirección de la instancia no es válida."
+
+msgid "The phrasebook is empty"
+msgstr "El libro de frases está vacío"
+
+msgid "The service sent an answer that could not be read."
+msgstr "El servicio envió una respuesta que no se pudo leer."
+
+msgid "The service sent an empty answer."
+msgstr "El servicio envió una respuesta vacía."
+
+#, c-format
+msgid "The text is already in %s."
+msgstr "El texto ya está en %s."
+
+#, c-format
+msgid "The text is too long for %s."
+msgstr "El texto es demasiado largo para %s."
+
+msgid "The translation appears here"
+msgstr "La traducción aparece aquí"
+
+msgid "There is no speech for this text."
+msgstr "No hay voz para este texto."
+
+msgid "There is no text to paste"
+msgstr "No hay texto que pegar"
+
+msgid "There is no text to translate in this file."
+msgstr "No hay texto que traducir en este archivo."
+
+#, c-format
+msgid "To %s"
+msgstr "A %s"
+
+msgid "Too Many Requests"
+msgstr "Demasiadas solicitudes"
+
+msgid "Translate"
+msgstr "Traducir"
+
+#, c-format
+msgid "Translate API key for %s"
+msgstr "Clave de API de Traductor para %s"
+
+msgid "Translate Clipboard"
+msgstr "Traducir el portapapeles"
+
+msgid "Translate File"
+msgstr "Traducir archivo"
+
+msgid "Translate File…"
+msgstr "Traducir archivo…"
+
+msgid "Translate From"
+msgstr "Traducir de"
+
+msgid "Translate From…"
+msgstr "Traducir de…"
+
+msgid "Translate Something"
+msgstr "Traduce algo"
+
+msgid "Translate To"
+msgstr "Traducir a"
+
+msgid "Translate To…"
+msgstr "Traducir a…"
+
+msgid "Translate a File"
+msgstr "Traducir un archivo"
+
+#, c-format
+msgid "Translated by %s"
+msgstr "Traducido por %s"
+
+#, c-format
+msgid "Translated by MyMemory because %s is unavailable"
+msgstr "Traducido por MyMemory porque %s no está disponible"
+
+msgid "Translated file"
+msgstr "Archivo traducido"
+
+#, c-format
+msgid "Translated in %d part. Review it, then save it."
+msgid_plural "Translated in %d parts."
+msgstr[0] "Traducido en %d parte. Revísalo y luego guárdalo."
+msgstr[1] "Traducido en %d partes."
+
+#, c-format
+msgid "Translating part %d of %d"
+msgstr "Traduciendo la parte %d de %d"
+
+msgid "Translating…"
+msgstr "Traduciendo…"
+
+msgid "Translation"
+msgstr "Traducción"
+
+msgid "Translation Failed"
+msgstr "Error de traducción"
+
+msgid "Translation copied"
+msgstr "Traducción copiada"
+
+#, c-format
+msgid "Translation stopped: %s"
+msgstr "Traducción detenida: %s"
+
+msgid "Try Again"
+msgstr "Reintentar"
+
+msgid "Type and press Enter"
+msgstr "Escribe y pulsa Intro"
+
+msgid "Type or paste text"
+msgstr "Escribe o pega un texto"
+
+msgid "Type or paste the text to translate"
+msgstr "Escribe o pega el texto que quieres traducir"
+
+msgid "View"
+msgstr "Ver"
+
+msgid "You Are Offline"
+msgstr "No tienes conexión"

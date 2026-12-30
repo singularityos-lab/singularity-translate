@@ -1,6 +1,10 @@
 [Desktop Entry]
 Name=Translate
+Name[es]=Traductor
+Name[it]=Traduttore
 Comment=Translate text between languages
+Comment[es]=Traduce texto entre idiomas
+Comment[it]=Traduci testi tra lingue
 Exec=singularity-translate
 Icon=dev.sinty.translate
 Terminal=false
@@ -8,9 +12,13 @@ Type=Application
 Categories=Utility;
 X-Sinty-FormFactors=desktop;tablet;phone
 Keywords=translate;translation;language;dictionary;libretranslate;lingva;
+Keywords[es]=traducir;traducción;idioma;diccionario;libretranslate;lingva;
+Keywords[it]=tradurre;traduzione;lingua;dizionario;libretranslate;lingva;
 StartupWMClass=dev.sinty.translate
 Actions=translate-clipboard;
 
 [Desktop Action translate-clipboard]
 Name=Translate Clipboard
+Name[es]=Traducir el portapapeles
+Name[it]=Traduci gli appunti
 Exec=singularity-translate --translate-clipboard
