@@ -35,11 +35,13 @@ struct wishes {
         const wanted = self.word(key)
         if wanted == "" || wanted == "auto" return .Ok(wanted)
         const plain = gio.Utf8Casefold(wanted)
-        const known = translate.BuiltinLanguages()
+        const known = translate.EnglishLanguages()
+        const local = translate.BuiltinLanguages()
         var index = 0
         while index < known.Len() {
             const language = col.At(known, index)
             if text.Equal(gio.Utf8Casefold(language.Code), plain) || text.Equal(gio.Utf8Casefold(language.Name), plain) return .Ok(text.Copy(language.Code))
+            if text.Equal(gio.Utf8Casefold(col.At(local, index).Name), plain) return .Ok(text.Copy(language.Code))
             index += 1
         }
         .Err(invalid("unknown language " + wanted + "; see translate_languages"))
@@ -189,7 +191,7 @@ fn languagesReport() String {
     putText(&out, "service", translate.NewBackend(config().Backend()).Title())
     out.SetMemberName("languages")
     out.BeginArray()
-    translate.BuiltinLanguages().Each(fn(index i32, known translate.Language) void capture(&out) {
+    translate.EnglishLanguages().Each(fn(index i32, known translate.Language) void capture(&out) {
         discard index
         out.BeginObject()
         putText(&out, "code", known.Code)

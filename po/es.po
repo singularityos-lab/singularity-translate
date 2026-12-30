@@ -87,14 +87,53 @@ msgstr "Añadir al libro de frases"
 msgid "Added to the phrasebook"
 msgstr "Añadida al libro de frases"
 
+msgid "Afrikaans"
+msgstr "Afrikáans"
+
+msgid "Albanian"
+msgstr "Albanés"
+
+msgid "Amharic"
+msgstr "Amárico"
+
+msgid "Arabic"
+msgstr "Árabe"
+
+msgid "Armenian"
+msgstr "Armenio"
+
+msgid "Azerbaijani"
+msgstr "Azerí"
+
 msgid "Back to Translation (Ctrl+B)"
 msgstr "Volver a la traducción (Ctrl+B)"
+
+msgid "Basque"
+msgstr "Euskera"
+
+msgid "Belarusian"
+msgstr "Bielorruso"
+
+msgid "Bengali"
+msgstr "Bengalí"
+
+msgid "Bosnian"
+msgstr "Bosnio"
+
+msgid "Bulgarian"
+msgstr "Búlgaro"
 
 msgid "Can't save the API key to the keyring"
 msgstr "No se puede guardar la clave de API en el depósito de claves"
 
 msgid "Cancel"
 msgstr "Cancelar"
+
+msgid "Catalan"
+msgstr "Catalán"
+
+msgid "Chinese"
+msgstr "Chino"
 
 msgid "Choose the language of the text first"
 msgstr "Elige primero el idioma del texto"
@@ -159,14 +198,35 @@ msgstr "No se pudo leer la voz."
 msgid "Couldn't read the translation."
 msgstr "No se pudo leer la traducción."
 
+msgid "Croatian"
+msgstr "Croata"
+
+msgid "Czech"
+msgstr "Checo"
+
+msgid "Danish"
+msgstr "Danés"
+
 msgid "Detect Language"
 msgstr "Detectar idioma"
+
+msgid "Dutch"
+msgstr "Neerlandés"
 
 msgid "Edit"
 msgstr "Editar"
 
 msgid "Empty phrasebook. Ctrl+D stars a translation."
 msgstr "Libro de frases vacío. Ctrl+D añade una traducción."
+
+msgid "English"
+msgstr "Inglés"
+
+msgid "Esperanto"
+msgstr "Esperanto"
+
+msgid "Estonian"
+msgstr "Estonio"
 
 msgid "Export Phrasebook"
 msgstr "Exportar libro de frases"
@@ -187,6 +247,12 @@ msgstr "Archivo demasiado grande. El límite es %s."
 msgid "Find in Phrasebook"
 msgstr "Buscar en el libro de frases"
 
+msgid "Finnish"
+msgstr "Finés"
+
+msgid "French"
+msgstr "Francés"
+
 #, c-format
 msgid "From %s"
 msgstr "De %s"
@@ -197,11 +263,65 @@ msgstr "De tu historial"
 msgid "From your phrasebook"
 msgstr "De tu libro de frases"
 
+msgid "Galician"
+msgstr "Gallego"
+
+msgid "Georgian"
+msgstr "Georgiano"
+
+msgid "German"
+msgstr "Alemán"
+
+msgid "Greek"
+msgstr "Griego"
+
+msgid "Gujarati"
+msgstr "Guyaratí"
+
+msgid "Haitian Creole"
+msgstr "Criollo haitiano"
+
+msgid "Hebrew"
+msgstr "Hebreo"
+
+msgid "Hindi"
+msgstr "Hindi"
+
 msgid "History"
 msgstr "Historial"
 
 msgid "History is turned off in Settings"
 msgstr "El historial está desactivado en Configuración"
+
+msgid "Hungarian"
+msgstr "Húngaro"
+
+msgid "Icelandic"
+msgstr "Islandés"
+
+msgid "Indonesian"
+msgstr "Indonesio"
+
+msgid "Irish"
+msgstr "Irlandés"
+
+msgid "Italian"
+msgstr "Italiano"
+
+msgid "Japanese"
+msgstr "Japonés"
+
+msgid "Kannada"
+msgstr "Canarés"
+
+msgid "Kazakh"
+msgstr "Kazajo"
+
+msgid "Korean"
+msgstr "Coreano"
+
+msgid "Latvian"
+msgstr "Letón"
 
 msgid "LibreTranslate API Key"
 msgstr "Clave de API de LibreTranslate"
@@ -212,12 +332,36 @@ msgstr "Escuchar"
 msgid "Listen to Translation"
 msgstr "Escuchar la traducción"
 
+msgid "Lithuanian"
+msgstr "Lituano"
+
+msgid "Macedonian"
+msgstr "Macedonio"
+
+msgid "Malay"
+msgstr "Malayo"
+
+msgid "Malayalam"
+msgstr "Malayalam"
+
+msgid "Maltese"
+msgstr "Maltés"
+
+msgid "Marathi"
+msgstr "Maratí"
+
+msgid "Mongolian"
+msgstr "Mongol"
+
 #, c-format
 msgid "MyMemory answered with error %s."
 msgstr "MyMemory respondió con el error %s."
 
 msgid "MyMemory daily limit reached. Try tomorrow or choose another service."
 msgstr "Límite diario de MyMemory alcanzado. Prueba mañana o elige otro servicio."
+
+msgid "Nepali"
+msgstr "Nepalí"
 
 msgid "New Translation"
 msgstr "Traducción nueva"
@@ -237,6 +381,9 @@ msgstr "No hay texto en el portapapeles."
 msgid "No translations"
 msgstr "Sin traducciones"
 
+msgid "Norwegian"
+msgstr "Noruego"
+
 msgid "Nothing to Translate"
 msgstr "Nada que traducir"
 
@@ -252,6 +399,9 @@ msgstr "Abrir en Traductor"
 msgid "Paste"
 msgstr "Pegar"
 
+msgid "Persian"
+msgstr "Persa"
+
 msgid "Phrasebook"
 msgstr "Libro de frases"
 
@@ -260,6 +410,15 @@ msgstr "Libro de frases (Ctrl+B)"
 
 msgid "Phrasebook exported"
 msgstr "Libro de frases exportado"
+
+msgid "Polish"
+msgstr "Polaco"
+
+msgid "Portuguese"
+msgstr "Portugués"
+
+msgid "Punjabi"
+msgstr "Punyabí"
 
 msgid "Quick Translation"
 msgstr "Traducción rápida"
@@ -278,6 +437,12 @@ msgstr "Quitar del libro de frases"
 
 msgid "Removed from the phrasebook"
 msgstr "Quitada del libro de frases"
+
+msgid "Romanian"
+msgstr "Rumano"
+
+msgid "Russian"
+msgstr "Ruso"
 
 msgid "Same as Translate"
 msgstr "Igual que en Traductor"
@@ -301,6 +466,9 @@ msgstr "Buscar idiomas"
 msgid "Search Phrasebook"
 msgstr "Buscar en el libro de frases"
 
+msgid "Serbian"
+msgstr "Serbio"
+
 msgid "Service Unavailable"
 msgstr "Servicio no disponible"
 
@@ -316,12 +484,36 @@ msgstr "Ajustes"
 msgid "Share Translation"
 msgstr "Compartir traducción"
 
+msgid "Slovak"
+msgstr "Eslovaco"
+
+msgid "Slovenian"
+msgstr "Esloveno"
+
+msgid "Spanish"
+msgstr "Español"
+
 #, c-format
 msgid "Stored in the keyring. Leave empty to remove the %s key."
 msgstr "Guardada en el depósito de claves. Déjalo vacío para quitar la clave de %s."
 
+msgid "Swahili"
+msgstr "Suajili"
+
 msgid "Swap Languages"
 msgstr "Intercambiar idiomas"
+
+msgid "Swedish"
+msgstr "Sueco"
+
+msgid "Tagalog"
+msgstr "Tagalo"
+
+msgid "Tamil"
+msgstr "Tamil"
+
+msgid "Telugu"
+msgstr "Telugu"
 
 msgid "Text Too Long"
 msgstr "Texto demasiado largo"
@@ -331,6 +523,9 @@ msgstr "Archivos de texto y Markdown"
 
 msgid "Text to translate"
 msgstr "Texto para traducir"
+
+msgid "Thai"
+msgstr "Tailandés"
 
 #, c-format
 msgid "The file could not be read: %s"
@@ -453,6 +648,9 @@ msgstr "Traducción detenida: %s"
 msgid "Try Again"
 msgstr "Reintentar"
 
+msgid "Turkish"
+msgstr "Turco"
+
 msgid "Type and press Enter"
 msgstr "Escribe y pulsa Intro"
 
@@ -462,8 +660,23 @@ msgstr "Escribe o pega un texto"
 msgid "Type or paste the text to translate"
 msgstr "Escribe o pega el texto que quieres traducir"
 
+msgid "Ukrainian"
+msgstr "Ucraniano"
+
+msgid "Urdu"
+msgstr "Urdu"
+
+msgid "Uzbek"
+msgstr "Uzbeko"
+
+msgid "Vietnamese"
+msgstr "Vietnamita"
+
 msgid "View"
 msgstr "Ver"
+
+msgid "Welsh"
+msgstr "Galés"
 
 msgid "You Are Offline"
 msgstr "No tienes conexión"

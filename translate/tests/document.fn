@@ -195,8 +195,10 @@ test "/document/decode" {
     var old = room
     for unit in [99, 97, 102, 102, 232, 32, 128, 53] {
         const code = u64.From(unit) else { 0 }
-        const added = old.WriteByte(code)
-        verify(added.IsOk(), "added.IsOk()")
+        match old.WriteByte(code) {
+            Ok: {}
+            Err(_): fail("the byte was not added")
+        }
     }
     const data = old.Finish() else { fail("no memory") }
     verify(DecodeDocument(data) == "caffè €5", "DecodeDocument(data) == 'caffè €5'")

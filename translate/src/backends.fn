@@ -692,7 +692,7 @@ fn builtinNames() String {
 }
 
 /// The languages known without asking a service.
-fn BuiltinLanguages() col.Vec<Language> {
+fn EnglishLanguages() col.Vec<Language> {
     const names = texts.Split(builtinNames(), 44)
     var list = col.NewVec<Language>()
     var index = 0
@@ -701,6 +701,22 @@ fn BuiltinLanguages() col.Vec<Language> {
         index += 2
     }
     list
+}
+
+/// The languages known without asking a service, named in the language of the desktop.
+fn BuiltinLanguages() col.Vec<Language> {
+    var list = EnglishLanguages()
+    localizeNames(&list)
+    list
+}
+
+fn localizeNames(&list col.Vec<Language>) void {
+    var named = col.NewVec<Language>()
+    list.Each(fn(index i32, known Language) void capture(&named) {
+        discard index
+        named.Push(NewLanguage(known.Code, Tr(known.Name)))
+    })
+    list = named
 }
 
 fn nameOf(list col.Vec<Language>, code String) Option<String> {
@@ -728,7 +744,9 @@ fn LanguageName(list col.Vec<Language>, code String) String {
     known
 }
 
+/// Names the languages in the language of the desktop and sorts them by name.
 fn SortLanguages(&list col.Vec<Language>) void {
+    localizeNames(&list)
     list.Sort(fn(first Language, second Language) i32 { gio.Utf8Collate(first.Name, second.Name) })
 }
 

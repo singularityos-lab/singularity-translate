@@ -45,8 +45,10 @@ test "/config/migrate" {
     const fresh = NewConfigFrom(file)
     verify(fresh.Backend() == "libretranslate" && fresh.Source() == "auto" && fresh.Target() != "", "fresh.Backend() == 'libretranslate' && fresh.Source() == 'auto' && fresh.Target() != ''")
     const old = bytes.FromText("{ \"backend\": \"lingva\", \"lingva_instance\": \"lingva.example/\", \"target\": \"ja\", \"live\": false }")
-    const written = gio.FileSetContents(file, old)
-    verify(written.IsOk(), "written.IsOk()")
+    match gio.FileSetContents(file, old) {
+        Ok: {}
+        Err(_): fail("the settings were not written")
+    }
     const moved = NewConfigFrom(file)
     verify(moved.Backend() == "lingva" && moved.InstanceFor("lingva") == "https://lingva.example", "moved.Backend() == 'lingva' && moved.InstanceFor('lingva') == 'https://lingva.example'")
     verify(moved.Target() == "ja" && !moved.Live(), "moved.Target() == 'ja' && !moved.Live()")

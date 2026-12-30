@@ -666,9 +666,9 @@ fn loadLanguages() void {
         match result {
             Ok(list): {
                 if list.Len() == 0 return
+                translate.SaveLanguages(id, instance, list)
                 var sorted = col.CloneVec(list)
                 translate.SortLanguages(&sorted)
-                translate.SaveLanguages(id, instance, sorted)
                 pane.Edit(fn(&held paneState) void capture(sorted) { held.languages = col.CloneVec(sorted) })
                 syncLanguages()
             }
